@@ -27,6 +27,8 @@ Check the relevant baseline once before starting. Report existing failures; stop
 
 Iterate through each phase: implement, verify existing features still work, confirm tests pass, then move on. After verifying a task, mark it `[x]` before starting the next distinct task. You may mark tasks verified together in one edit; do not wait until an unrelated phase ends.
 
+After the last phase, run the check mapped to each acceptance criterion and mark the criterion `[x]` in the plan as it passes. Leave a criterion unchecked while its check fails; do not report execution as complete with one unchecked.
+
 Execute the approved plan autonomously end-to-end unless the plan says otherwise. Resolve routine implementation issues within the approved scope. If a fix would change agreed behavior, acceptance criteria, architecture, dependencies, or data safety, stop and ask the user before proceeding. Record approved changes in the plan before continuing.
 
 If the plan names a worktree, do all implementation, verification, ticket reads, and plan updates there. If its location or ownership cannot be verified, stop and report the blocker. Do not create a replacement, discover another worktree, or fall back to the source checkout.

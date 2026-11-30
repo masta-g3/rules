@@ -47,9 +47,9 @@ export type WorkflowPlanDisplay = {
 	tasks: { completed: number; total: number };
 	phases?: Array<{ completed: number; total: number; title?: string }>;
 	nextStep?: string;
-	current?: { tasks: Array<{ done: boolean; text: string }>; before: number; after: number };
+	current?: { tasks: Array<{ done: boolean; text: string }>; before: number; after: number; completed: number };
 	written?: true;
-	criteria?: { checked: number; total: number };
+	criteria?: { checked: number; total: number; items: Array<{ done: boolean; text: string }>; before: number; after: number };
 };
 
 export type WorkflowCommitFact = { repo: string; hash: string; subject: string };
@@ -74,18 +74,19 @@ export const WORKFLOW_ACTIVITIES = {
 		{ id: "writing-plan", label: "Writing plan", stage: "write" },
 		{ id: "reviewing-plan", label: "Reviewing plan", stage: "critic", review: true },
 		{ id: "updating-plan", label: "Updating plan", stage: "critic" },
-		{ id: "plan-ready", label: "Plan ready", stage: "ready", terminal: true },
+		{ id: "plan-ready", label: "Plan ready", stage: "confirm", gate: true, terminal: true },
 	],
 	execute: [],
 	review: [
 		{ id: "reviewing-implementation", label: "Reviewing changes", stage: "review", review: true },
 		{ id: "fixing-review-findings", label: "Fixing findings", stage: "fix" },
-		{ id: "review-complete", label: "Review complete", stage: "done", terminal: true },
+		{ id: "checking-acceptance", label: "Checking acceptance", stage: "accept", gate: true },
+		{ id: "review-complete", label: "Review complete", terminal: true },
 	],
 	reflect: [
 		{ id: "reviewing-guidance", label: "Reviewing guidance", stage: "review", review: true },
 		{ id: "updating-guidance", label: "Updating guidance", stage: "update" },
-		{ id: "reflection-complete", label: "Reflection complete", stage: "done", terminal: true },
+		{ id: "reflection-complete", label: "Reflection complete", terminal: true },
 	],
 	commit: [
 		{ id: "archiving-plan", label: "Archiving plan", stage: "archive" },
@@ -94,19 +95,22 @@ export const WORKFLOW_ACTIVITIES = {
 	],
 } as const;
 
-type ActivityDefinition = { id: string; label: string; stage: string; review?: boolean; terminal?: boolean };
+// A terminal activity without a stage of its own completes every stage of its step.
+type ActivityDefinition = { id: string; label: string; stage?: string; gate?: boolean; review?: boolean; terminal?: boolean };
 
 const activitiesOf = (step: StepName) => WORKFLOW_ACTIVITIES[step] as readonly ActivityDefinition[];
 
 export type LensState = "done" | "active" | "pending" | "attention" | "skipped";
-export type LensStage = { label: string; state: "done" | "active" | "pending" };
+export type LensCount = { completed: number; total: number };
+// A node of the active step: `progress` is its own count, and a gate is a check that ends the step.
+export type LensStage = { label: string; state: "done" | "active" | "pending"; progress?: LensCount; gate?: true };
 export type WorkflowLens = {
 	doing?: string;
 	stages?: LensStage[];
 	progress?: { completed: number; total: number; unit?: string };
 	pass?: number;
 	summary?: string;
-	list?: { label: string; head?: string; items: Array<{ state: LensState; text: string }>; before: number; after: number };
+	list?: { label: string; head?: string; items: Array<{ state: LensState; text: string }>; before: number; after: number; progress?: LensCount };
 };
 
 // The orchestrator's run as it last published it with set_orchestration; each call replaces it.
@@ -143,7 +147,6 @@ function planList(state: WorkflowState): LensList | undefined {
 	const passes = state.activityPasses?.["reviewing-plan"] ?? 0;
 	const items: LensItem[] = [];
 	if (plan?.written) items.push({ state: "done", text: "plan written" });
-	if (plan?.criteria) items.push({ state: plan.criteria.checked === plan.criteria.total ? "done" : "pending", text: `criteria ${plan.criteria.checked}/${plan.criteria.total}` });
 	if (questions?.answered) items.push({ state: "done", text: `${questions.answered} answered` });
 	if (questions?.waiting) items.push({ state: "attention", text: boundedText(`${questions.waiting.count} waiting: ${questions.waiting.text}`) });
 	if (passes) items.push({ state: state.activity?.id === "reviewing-plan" ? "active" : "done", text: `critic pass ${passes}` });
@@ -151,26 +154,29 @@ function planList(state: WorkflowState): LensList | undefined {
 	const head = plan
 		? [plan.phase ? plural(plan.phase.count, "phase") : "", plural(plan.tasks.total, "task"), plan.criteria ? `${plan.criteria.total} ${plan.criteria.total === 1 ? "criterion" : "criteria"}` : ""].filter(Boolean).join(" · ")
 		: [questions?.answered ? `${questions.answered} answered` : "", questions?.waiting ? `${questions.waiting.count} waiting` : "", passes ? `${passes} critic ${passes === 1 ? "pass" : "passes"}` : ""].filter(Boolean).join(" · ");
-	return { label: "PLAN", ...(head ? { head } : {}), items, before: 0, after: 0 };
+	return { label: "DRAFT", ...(head ? { head } : {}), items, before: 0, after: 0 };
 }
 
 const ITEM_LENS_STATE: Record<WorkflowStepItem["state"], LensState> = { open: "pending", active: "active", done: "done", deferred: "skipped", attention: "attention" };
-// Each head bucket counts the item states listed with it; Review counts an item that needs the user as open.
-const ITEM_HEADS: Record<(typeof ITEM_STEPS)[number], { label: string; buckets: Array<[string, WorkflowStepItem["state"][]]> }> = {
-	review: { label: "FOUND", buckets: [["fixed", ["done"]], ["open", ["open", "active", "attention"]], ["deferred", ["deferred"]]] },
-	reflect: { label: "CANDS", buckets: [["applied", ["done"]], ["now", ["open", "active"]], ["needs you", ["attention"]], ["no action", ["deferred"]]] },
+// The head names only what the meter cannot show: items the agent set aside or needs the user for.
+const ITEM_HEADS: Record<(typeof ITEM_STEPS)[number], { label: string; buckets: Array<[string, WorkflowStepItem["state"]]> }> = {
+	review: { label: "FOUND", buckets: [["needs you", "attention"], ["deferred", "deferred"]] },
+	reflect: { label: "CANDS", buckets: [["needs you", "attention"], ["no action", "deferred"]] },
 };
+
+// Settled items are fixed or applied, or set aside.
+const settledCount = (items: readonly WorkflowStepItem[]): LensCount => ({ completed: items.filter((item) => item.state === "done" || item.state === "deferred").length, total: items.length });
 
 function itemList(state: WorkflowState, step: (typeof ITEM_STEPS)[number]): LensList | undefined {
 	const items = state.stepItems;
 	if (!items?.length) return undefined;
 	const { label, buckets } = ITEM_HEADS[step];
 	const head = buckets
-		.map(([noun, states]) => [items.filter((item) => states.includes(item.state)).length, noun] as const)
+		.map(([noun, itemState]) => [items.filter((item) => item.state === itemState).length, noun] as const)
 		.filter(([count]) => count)
 		.map(([count, noun]) => `${count} ${noun}`)
 		.join(" · ");
-	return { label, head, items: items.map((item) => ({ state: ITEM_LENS_STATE[item.state], text: item.text })), before: 0, after: 0 };
+	return { label, ...(head ? { head } : {}), items: items.map((item) => ({ state: ITEM_LENS_STATE[item.state], text: item.text })), before: 0, after: 0, progress: settledCount(items) };
 }
 
 const isItemStep = (step: StepName | undefined): step is (typeof ITEM_STEPS)[number] => (ITEM_STEPS as readonly string[]).includes(step ?? "");
@@ -192,51 +198,82 @@ function commitList(state: WorkflowState): LensList | undefined {
 
 const stageState = (index: number, active: number): LensStage["state"] => index < active ? "done" : index === active ? "active" : "pending";
 
-function executeLens(state: WorkflowState, observed?: WorkflowLens): WorkflowLens {
+const STAGE_LABEL = 24;
+// Hub accepts 32 stages; the gate takes one.
+const MAX_PHASE_STAGES = 31;
+type PlanCriteria = NonNullable<WorkflowPlanDisplay["criteria"]>;
+const criteriaCount = (criteria: PlanCriteria): LensCount => ({ completed: criteria.checked, total: criteria.total });
+const acceptGate = (criteria: PlanCriteria, state: LensStage["state"]): LensStage => ({ label: "accept", state, progress: criteriaCount(criteria), gate: true });
+
+function taskItems(tasks: ReadonlyArray<{ done: boolean; text: string }>): LensItem[] {
+	const open = tasks.findIndex((task) => !task.done);
+	return tasks.map((task, index) => ({ state: task.done ? "done" as const : index === open ? "active" as const : "pending" as const, text: task.text }));
+}
+
+function acceptList(criteria: PlanCriteria): LensList {
+	return { label: "ACCEPT", items: taskItems(criteria.items), before: criteria.before, after: criteria.after, progress: criteriaCount(criteria) };
+}
+
+function executeLens(state: WorkflowState): WorkflowLens {
 	const plan = state.plan;
-	const done = !!plan?.tasks.total && plan.tasks.completed === plan.tasks.total;
-	const active = done ? 3 : state.activity?.id === "verify" ? 1 : 0;
-	const stages = ["implement", "verify", "done"].map((label, index) => ({ label, state: stageState(index, active) }));
+	const criteria = plan?.criteria;
+	const tasksDone = !!plan && plan.tasks.completed === plan.tasks.total;
+	const met = !!criteria && criteria.checked === criteria.total;
+	// With every task done the step sits on its gate until each criterion is checked.
+	const gate = criteria && tasksDone ? criteria : undefined;
+	const phases = plan?.phases?.length && plan.phases.length <= MAX_PHASE_STAGES ? plan.phases : undefined;
+	const stages: LensStage[] = phases
+		? phases.map((phase, index) => ({
+			label: boundedText(phase.title ?? `phase ${index + 1}`, STAGE_LABEL),
+			state: phase.completed === phase.total ? "done" as const : index + 1 === plan!.phase?.index ? "active" as const : "pending" as const,
+			progress: { completed: phase.completed, total: phase.total },
+		}))
+		: plan?.tasks.total ? [{ label: "tasks", state: tasksDone ? "done" as const : "active" as const, progress: plan.tasks }] : [];
+	if (criteria) stages.push(acceptGate(criteria, met ? "done" : gate ? "active" : "pending"));
 	const window = plan?.current;
-	const open = window?.tasks.findIndex((task) => !task.done) ?? -1;
+	const list: LensList | undefined = gate ? acceptList(gate)
+		: window?.tasks.length ? { label: "TASKS", items: taskItems(window.tasks), before: window.before, after: window.after, progress: { completed: window.completed, total: window.before + window.tasks.length + window.after } }
+		: undefined;
+	const doing = gate ? gate.items.find((item) => !item.done)?.text ?? (met ? "Acceptance criteria met" : "Checking acceptance")
+		: plan?.tasks.total && tasksDone ? "Implementation complete"
+		: plan?.nextStep ?? "Implementing";
 	return {
-		doing: observed?.doing ?? (done ? "Implementation complete" : plan?.nextStep ?? state.activity?.label ?? "Implementing"),
-		stages,
-		...(plan?.phase ? { summary: `phase ${plan.phase.index}/${plan.phase.count} · ${plan.phase.title}` } : {}),
+		doing,
+		...(stages.length ? { stages } : {}),
 		...(plan?.tasks.total ? { progress: { ...plan.tasks, unit: "tasks" } } : {}),
-		...(window?.tasks.length ? {
-			list: {
-				label: "PLAN",
-				head: `${plan!.tasks.completed} done · ${plan!.tasks.total - plan!.tasks.completed} open`,
-				items: window.tasks.map((task, index) => ({ state: task.done ? "done" as const : index === open ? "active" as const : "pending" as const, text: task.text })),
-				before: window.before,
-				after: window.after,
-			},
-		} : {}),
+		...(list ? { list } : {}),
 	};
 }
 
 function activityLens(state: WorkflowState, step: StepName): WorkflowLens | undefined {
 	if (!state.activity) return undefined;
 	const definitions = activitiesOf(step);
-	// Push is a Commit stage only once the run reaches it.
-	const stages = [...new Set(definitions.map((item) => item.stage))].filter((stage) => stage !== "push" || state.stepFacts?.pushed);
 	const current = definitions.find((item) => item.id === state.activity!.id)?.stage;
-	const active = state.currentStepComplete ? stages.length : current ? stages.indexOf(current) : -1;
-	const list = step === "plan-md" ? planList(state) : step === "commit" ? commitList(state) : isItemStep(step) ? itemList(state, step) : undefined;
+	const criteria = state.plan?.criteria;
+	const accepting = current === "accept" && !!criteria;
+	const gates = new Set(definitions.filter((item) => item.gate).map((item) => item.stage));
+	// Push is a Commit stage only once the run reaches it, and Review checks acceptance only for a plan with criteria.
+	const labels = [...new Set(definitions.flatMap((item) => item.stage ?? []))]
+		.filter((stage) => (stage !== "push" || state.stepFacts?.pushed) && (stage !== "accept" || criteria));
+	// An acceptance check without criteria (the plan was unlinked) holds at the step's last stage.
+	const active = state.currentStepComplete ? labels.length : !current ? -1 : labels.includes(current) ? labels.indexOf(current) : labels.length - 1;
+	const items = isItemStep(step) && state.stepItems?.length ? state.stepItems : undefined;
+	// The agent's items settle in the step's second stage: Review's fix, Reflect's update.
+	const stageProgress = (label: string, index: number) => label === "accept" && criteria ? criteriaCount(criteria) : items && index === 1 ? settledCount(items) : undefined;
+	const stepList = step === "plan-md" ? planList(state) : step === "commit" ? commitList(state) : isItemStep(step) ? itemList(state, step) : undefined;
+	// Review shows the criteria while it checks them, and afterwards when it found nothing.
+	const list = criteria && step === "review" && (accepting || (state.currentStepComplete && !stepList)) ? acceptList(criteria) : stepList;
 	const pass = Math.max(0, ...definitions.filter((item) => item.review).map((item) => state.activityPasses?.[item.id] ?? 0));
 	// A completed step publishes no DOING, so the card shows the agent's own DONE note above the final list.
 	const activeItem = list?.items.find((item) => item.state === "active");
-	const progress = step === "plan-md" && state.plan?.criteria
-		? { completed: state.plan.criteria.checked, total: state.plan.criteria.total, unit: "criteria" }
-		: isItemStep(step) && state.stepItems?.length
-			? { completed: state.stepItems.filter((item) => item.state === "done" || item.state === "deferred").length, total: state.stepItems.length, unit: "settled" }
-			: undefined;
 	return {
-		...(state.currentStepComplete ? {} : { doing: activeItem?.text ?? state.activity.label }),
-		...(stages.length ? { stages: stages.map((label, index) => ({ label, state: stageState(index, active) })) } : {}),
+		// An activity whose stage is not shown (an acceptance check without criteria) names nothing to do.
+		...(state.currentStepComplete ? {} : activeItem ? { doing: activeItem.text } : !current || labels.includes(current) ? { doing: state.activity.label } : {}),
+		...(labels.length ? { stages: labels.map((label, index) => {
+			const progress = stageProgress(label, index);
+			return { label, state: stageState(index, active), ...(progress ? { progress } : {}), ...(gates.has(label) ? { gate: true as const } : {}) };
+		}) } : {}),
 		...(pass > 1 ? { pass } : {}),
-		...(progress ? { progress } : {}),
 		...(list ? { list } : {}),
 	};
 }
@@ -362,12 +399,12 @@ export function orchestrationLens(state: WorkflowState): WorkflowLens | undefine
 	return orchestration.tickets.length === 1 ? ticketLens(orchestration, orchestration.tickets[0]!) : epicLens(orchestration);
 }
 
-export function workflowLens(state: WorkflowState, observed?: WorkflowLens): WorkflowLens | undefined {
+export function workflowLens(state: WorkflowState): WorkflowLens | undefined {
 	if (!state.activeStep) return undefined;
-	// A completed Commit keeps its closeout, and a completed Review or Reflect its item list, as the card's final state.
-	const keepsFinal = state.activeStep === "commit" || (isItemStep(state.activeStep) && state.stepItems?.length);
+	// A completed Commit keeps its closeout, a completed Review or Reflect its item list, and a completed Review its checked gate.
+	const keepsFinal = state.activeStep === "commit" || (isItemStep(state.activeStep) && state.stepItems?.length) || (state.activeStep === "review" && state.plan?.criteria);
 	if (state.currentStepComplete && !keepsFinal) return undefined;
-	if (state.activeStep === "execute") return executeLens(state, observed);
+	if (state.activeStep === "execute") return executeLens(state);
 	return activityLens(state, state.activeStep);
 }
 
@@ -470,12 +507,12 @@ type RestoredWorkflowState = WorkflowState & {
 	steps?: unknown;
 };
 
-export function withWorkflowDefinition(state: WorkflowState, observed?: WorkflowLens): WorkflowRuntimeEntryData {
+export function withWorkflowDefinition(state: WorkflowState): WorkflowRuntimeEntryData {
 	const activeMode = state.execution?.mode === "focus"
 		? { ...FOCUS_MODE_DISPLAY, detail: `turn ${state.execution.turnsCompleted}` }
 		: undefined;
 	const orchestrated = orchestrationLens(state);
-	const lens = orchestrated ?? workflowLens(state, observed) ?? (!state.activeStep ? observed : undefined);
+	const lens = orchestrated ?? workflowLens(state);
 	// File existence, task window and criteria feed only the lens; the published plan keeps counts and phases.
 	const { current: _current, criteria: _criteria, written: _written, ...plan } = state.plan ?? {};
 	// Hub shows an orchestration lens without a rail, so the parent's step moves out of activeStep.

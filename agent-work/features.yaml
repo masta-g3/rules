@@ -623,3 +623,12 @@
     questions, hand_off ready, dashboard kept Clarifying scope'
   plan_file: agent-work/history/20261027_workflow-001_restore_done_label.md
   completed_at: '2026-10-27'
+- id: workflow-002
+  status: pending
+  title: Unused Plan Field
+  subtitle: Stop publishing the unread plan field
+  description: The workflow-runtime entry no longer publishes the plan field, which
+    Hub stopped reading once the lens carried phases, counts and criteria.
+  priority: 3
+  created_at: '2026-11-29'
+  discovered_from: card-lens-006
