@@ -111,7 +111,10 @@ export type WorkflowLens = {
 	pass?: number;
 	summary?: string;
 	list?: { label: string; head?: string; items: Array<{ state: LensState; text: string }>; before: number; after: number; progress?: LensCount };
+	// An orchestrator's tickets as stepper nodes, with the pull request as the gate.
+	run?: { label: string; nodes: LensRunNode[] };
 };
+export type LensRunNode = { label: string; state: "done" | "active" | "pending" | "attention"; gate?: true };
 
 // The orchestrator's run as it last published it with set_orchestration; each call replaces it.
 export const ORCHESTRATION_STATES = ["queued", "running", "gated", "parked", "committed"] as const;
@@ -341,7 +344,7 @@ export function parkedAttention(orchestration: WorkflowOrchestration | undefined
 	return { requestId: first.requestId!, kind: "blocked", text: `${text}${more}` };
 }
 
-const ORCHESTRATION_ITEM: Record<OrchestrationTicket["state"], LensState> = { committed: "done", running: "active", gated: "active", parked: "attention", queued: "pending" };
+const ORCHESTRATION_ITEM: Record<OrchestrationTicket["state"], LensRunNode["state"]> = { committed: "done", running: "active", gated: "active", parked: "attention", queued: "pending" };
 const stepShort = (step: StepName | undefined) => WORKFLOW_DEFINITION.find((item) => item.id === step)?.short;
 
 function ticketItem(ticket: OrchestrationTicket): LensItem {
@@ -350,6 +353,28 @@ function ticketItem(ticket: OrchestrationTicket): LensItem {
 	const tail = [status, ticket.commit].filter(Boolean).join("  ");
 	// Hub folds repeated spaces, so a dot keeps the title apart from the step or state after it.
 	return { state: ORCHESTRATION_ITEM[ticket.state], text: boundedText(ticket.title ? `${ticket.id}  ${ticket.title} · ${tail}` : `${ticket.id}  ${tail}`) };
+}
+
+const GITHUB_PULL = /https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/pull\/(\d+)\S*/g;
+const RUN_ID = 21;
+const RUN_ID_TAIL = 20;
+
+// Shared-prefix ids read as their number; ids whose short forms collide read as their position in the call.
+function runNodes(orchestration: WorkflowOrchestration): LensRunNode[] {
+	const tickets = orchestration.tickets;
+	const prefix = (id: string) => id.slice(0, id.lastIndexOf("-"));
+	const shared = tickets.every((ticket) => prefix(ticket.id) === prefix(tickets[0]!.id));
+	const shorts = tickets.map((ticket) => shared ? ticket.id.slice(ticket.id.lastIndexOf("-") + 1)
+		: ticket.id.length <= RUN_ID ? ticket.id : `…${ticket.id.slice(-RUN_ID_TAIL)}`);
+	const nodes = tickets.map((ticket, index): LensRunNode => {
+		const short = shorts.filter((value) => value === shorts[index]).length > 1 ? `#${index + 1}` : shorts[index]!;
+		const step = (ticket.state === "running" || ticket.state === "gated") ? stepShort(ticket.step) : undefined;
+		return { label: step ? `${short} ${step}` : short, state: ORCHESTRATION_ITEM[ticket.state] };
+	});
+	if (!orchestration.pr) return nodes;
+	const number = [...orchestration.pr.matchAll(GITHUB_PULL)][0]?.[1];
+	const committed = tickets.every((ticket) => ticket.state === "committed");
+	return [...nodes, { label: number ? `PR #${number}` : "PR", state: committed ? "active" : "pending", gate: true }];
 }
 
 function epicLens(orchestration: WorkflowOrchestration): WorkflowLens {
@@ -371,11 +396,12 @@ function epicLens(orchestration: WorkflowOrchestration): WorkflowLens {
 		list: {
 			label: "TIX",
 			// A GitHub pull URL reads as its number; the repository already shows on the card.
-			...(orchestration.pr ? { head: boundedText(`PR ${orchestration.pr.replace(/https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/pull\/(\d+)\S*/g, "#$1")}`) } : {}),
+			...(orchestration.pr ? { head: boundedText(`PR ${orchestration.pr.replace(GITHUB_PULL, "#$1")}`) } : {}),
 			items: tickets.filter((_ticket, index) => shown.has(index)).map(ticketItem),
 			before,
 			after: hidden.length - before,
 		},
+		run: { label: "RUN", nodes: runNodes(orchestration) },
 	};
 }
 
