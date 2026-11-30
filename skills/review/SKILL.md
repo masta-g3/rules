@@ -15,7 +15,8 @@ When the tools are available:
 - Before starting, call `set_workflow_step` with `stepId: "review"`. Changing the indicator does not authorize additional work.
 - The initial activity is `reviewing-implementation`. Launch `code-critic` through `tmux_subagent`; Pi republishes that activity and increments the pass count. Only for a non-tmux launch, publish `reviewing-implementation` manually before each pass. Never do both.
 - Call `set_workflow_activity` with `fixing-review-findings` before fixes and `review-complete` before the successful report.
-- On both calls, pass `items`: one short title per actionable finding (up to 12, each at most 120 characters) with `state` `done` (fixed), `active` (being fixed now), `open`, `deferred` (out of scope or ignored), or `attention` (needs the user). Each call replaces the list. Repeat `fixing-review-findings` with updated `items` only when a finding changes state.
+- On the `fixing-review-findings` and `review-complete` calls, pass `items`: one short title per actionable finding (up to 12, each at most 120 characters) with `state` `done` (fixed), `active` (being fixed now), `open`, `deferred` (out of scope or ignored), or `attention` (needs the user). Each call replaces the list. Repeat `fixing-review-findings` with updated `items` only when a finding changes state.
+- When the plan has acceptance criteria, call `set_workflow_activity` with `checking-acceptance` after the last fix and before `review-complete`.
 
 ### Review Process
 
@@ -27,6 +28,7 @@ Own correctness, plan fidelity, and scope. `code-critic` owns the implementation
 3. Check session and `agent-work` hygiene per the AGENTS.md artifact retention rules.
 4. Invoke the `code-critic` reviewer subagent with the assembled file list and the plan path. Craft review is its lane — do a light pass yourself rather than duplicating it.
 5. Evaluate the findings and fix all clear, high-impact, in-scope issues before reporting. Ignore nits and low-confidence findings. Do not implement suggestions that widen scope. After material fixes, rerun relevant verification and invoke `code-critic` again on the updated files. Continue until no actionable issues remain or progress requires user input. Do not stop merely to relay feedback that can be fixed within the current review step.
+6. When the plan has acceptance criteria, run each criterion's check again after the last fix. Mark a failing criterion `[ ]` in the plan, fix it within scope, and mark it `[x]` once its check passes. Report success only with every criterion checked.
 
 ### Boundaries
 

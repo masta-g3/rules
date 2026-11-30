@@ -71,7 +71,6 @@ import { baselines, closeoutKinds, mergeCommits, newCommits, runsGitCommit, work
 import { readWorkflowPlan } from "./workflow-plan.ts";
 import { brokenWorktreeSnapshot, clearedWorktreeSnapshot, projectWorktreeSnapshot, readWorktreeBinding, type WorktreeLifecycleSnapshot } from "./worktree-context.ts";
 import { TodoPanel, TODO_PANEL_OVERLAY_OPTIONS, TODO_PANEL_SHORTCUT } from "./todo-panel.ts";
-import { OpenSessionTrack } from "./open-session.ts";
 
 const ENTRY_TYPE = "workflow-runtime";
 const EVENT_TYPE = "workflow-runtime-event";
@@ -111,7 +110,8 @@ type CustomEntry = {
 type RestoredState = {
 	state: WorkflowState;
 	steps?: unknown;
-	openLens?: unknown;
+	// The latest entry of a session without a step or run still carries a lens: a retired observed-tool track.
+	retiredLens?: true;
 };
 
 type RuntimeEventDetails = {
@@ -228,10 +228,10 @@ function findLatestState(entries: unknown[]): RestoredState {
 	for (let i = entries.length - 1; i >= 0; i--) {
 		const entry = entries[i] as CustomEntry;
 		if (entry?.type === "custom" && entry.customType === ENTRY_TYPE && entry.data) {
-			// Workflow display fields are recomputed; open stages alone retain observed history.
+			// Workflow display fields are recomputed.
 			const { steps, activeMode: _activeMode, lens: _lens, heldStep, ...state } = entry.data;
 			return { state: heldStep ? { ...state, activeStep: heldStep } : state, steps,
-				...(!state.activeStep && !heldStep && !state.orchestration && _lens ? { openLens: _lens } : {}) };
+				...(!state.activeStep && !heldStep && !state.orchestration && _lens ? { retiredLens: true as const } : {}) };
 		}
 	}
 	return { state: {} };
@@ -448,11 +448,11 @@ export default function workflowRuntime(
 	let currentProgress: ProgressNote | undefined;
 	let progressTicketId: string | undefined;
 	let progressPending = false;
-	const openTrack = new OpenSessionTrack();
+	// Counts agent turns, so a progress note that lands late cannot predict a turn already running.
+	let turn = 0;
 	let lastPublishedWorkflow = "";
-	const openSession = () => !process.env.PI_TMUX_SUBAGENTS_JOB_ID && !state.activeStep && !orchestrationLens(state);
 	const publishWorkflow = (nextState = state, force = false) => {
-		const snapshot = withWorkflowDefinition(nextState, nextState.activeStep === "execute" || !process.env.PI_TMUX_SUBAGENTS_JOB_ID ? openTrack.lens() : undefined);
+		const snapshot = withWorkflowDefinition(nextState);
 		const comparable = JSON.stringify({ ...snapshot, updatedAt: 0 });
 		if (!force && (!lastPublishedWorkflow && !snapshot.lens || comparable === lastPublishedWorkflow)) return;
 		lastPublishedWorkflow = comparable;
@@ -482,7 +482,6 @@ export default function workflowRuntime(
 		if (nextState.activeStep !== state.activeStep || nextState.ticketId !== state.ticketId || (state.stepFacts && !nextState.stepFacts)) {
 			factsRun += 1;
 			pendingCommitCalls.clear();
-			openTrack.reset();
 		}
 		const updated = { ...nextState, updatedAt: Date.now() };
 		publishWorkflow(updated, true);
@@ -498,7 +497,6 @@ export default function workflowRuntime(
 	const startStep = (base: WorkflowState, step: StepName, source: Parameters<typeof startWorkflowStep>[2]): WorkflowState => {
 		factsRun += 1;
 		pendingCommitCalls.clear();
-		openTrack.reset();
 		return startWorkflowStep(base, step, source);
 	};
 
@@ -517,7 +515,6 @@ export default function workflowRuntime(
 		recoveryPending = false;
 		deferredWorkflowInputs = [];
 		currentProgress = undefined;
-		openTrack.reset();
 		automaticNamingStarted = false;
 		lastAdvanceShortcutAt = 0;
 		ticketContext = undefined;
@@ -740,7 +737,7 @@ export default function workflowRuntime(
 		const source = ticketContext ? ticketNamingInput(ticketContext, transcript) : transcript;
 		if (!source) return;
 		const input = `Previous goal: ${JSON.stringify(currentProgress?.goal ?? "")}\n\n${source}`;
-		const noteTurn = openTrack.turn;
+		const noteTurn = turn;
 		const requestGeneration = generation;
 		const ticketId = ticketContext?.id;
 		progressPending = true;
@@ -748,12 +745,10 @@ export default function workflowRuntime(
 			const note = await callMetadata(ctx, "progress note", PROGRESS_PROMPT, input, 128, parseProgressNote);
 			if (!note || requestGeneration !== generation) return;
 			// A note that lands after the next turn started cannot say what that turn does next.
-			const fresh = noteTurn === openTrack.turn ? note : withoutNext(note);
+			const fresh = noteTurn === turn ? note : withoutNext(note);
 			currentProgress = fresh.goal || fresh.done || fresh.next ? { ...fresh, updatedAt: Date.now() } : undefined;
-			openTrack.goal(note.goal, noteTurn);
 			progressTicketId = ticketId;
 			publishContext(currentAttention);
-			if (openSession()) publishWorkflow();
 		} finally {
 			progressPending = false;
 		}
@@ -1292,10 +1287,6 @@ export default function workflowRuntime(
 	};
 
 	pi.on("tool_execution_start", async (event, ctx) => {
-		if (openSession() || state.activeStep === "execute") {
-			openTrack.start(event.toolCallId, event.toolName, event.args);
-			publishWorkflow();
-		}
 		if (event.toolName === "ask_user_question") {
 			const attention = questionAttention(event.toolCallId, event.args);
 			if (attention) {
@@ -1337,13 +1328,6 @@ export default function workflowRuntime(
 	});
 
 	pi.on("tool_execution_end", async (event, ctx) => {
-		if (openSession() || state.activeStep === "execute") {
-			const stage = openTrack.finish(event.toolCallId);
-			if (stage && state.activeStep === "execute") {
-				const activity = stage === "verify" ? { id: "verify", label: "Verifying" } : { id: "implement", label: "Implementing" };
-				state = setState(pi, ctx, { ...state, activity });
-			} else publishWorkflow();
-		}
 		if (event.toolName === "ask_user_question") {
 			const requestId = stableRequestId(event.toolCallId);
 			if (requestId && currentAttention?.kind === "question" && currentAttention.requestId === requestId) {
@@ -1375,8 +1359,6 @@ export default function workflowRuntime(
 	});
 
 	pi.on("agent_end", async (event, ctx) => {
-		openTrack.endTurn();
-		if (openSession() || state.activeStep === "execute") publishWorkflow();
 		const requestGeneration = generation;
 		const stopReason = finalAssistantStopReason(event.messages);
 		await refreshPlan(ctx);
@@ -1392,7 +1374,7 @@ export default function workflowRuntime(
 	});
 
 	pi.on("before_agent_start", async (event) => {
-		openTrack.beginTurn();
+		turn += 1;
 		// Ordinary attention ends with the turn; a parked ticket's request stays until the ticket leaves parked.
 		const parked = parkedAttention(state.orchestration);
 		// NEXT predicts this turn from the last one; once the turn starts it is stale. DONE and GOAL stay true.
@@ -1459,8 +1441,6 @@ export default function workflowRuntime(
 		const restoredContext = startsEmpty ? undefined : branchContext;
 		worktreeLifecycle = compactForkStartup || event.reason === "fork" ? branchContext?.worktree : restoredContext?.worktree;
 		currentProgress = restoredContext?.progress;
-		openTrack.reset();
-		openTrack.goal(currentProgress?.goal, openTrack.turn);
 		lastPublishedWorkflow = "";
 		progressTicketId = restoredContext?.ticket?.id;
 		lastPublishedContext = branchContext ? JSON.stringify({ ...branchContext, updatedAt: 0 }) : "";
@@ -1476,7 +1456,6 @@ export default function workflowRuntime(
 		const restored = staleWaiting
 			? { ...latest, state: { ...latest.state, stepFacts: { ...latest.state.stepFacts, questions: { answered: latest.state.stepFacts!.questions!.answered } } } }
 			: latest;
-		if (!startsEmpty) openTrack.restore((restored.openLens as { stages?: unknown } | undefined)?.stages);
 		const boundaryReason = compactForkStartup ? "fork" : event.reason;
 		const result = transition(restored.state, { type: "session-boundary", reason: boundaryReason });
 		const normalizeDefinition = shouldNormalizeWorkflowDefinition(
@@ -1504,10 +1483,8 @@ export default function workflowRuntime(
 			applyWidget(ctx, state, metadataStatus);
 			applyPlanWidget(ctx, state.plan);
 		}
-		if (!startsEmpty && restored.openLens) {
-			lastPublishedWorkflow = JSON.stringify({ ...withWorkflowDefinition(state), lens: restored.openLens, updatedAt: 0 });
-			publishWorkflow();
-		}
+		// Hub reads the latest entry, so a retired track stays on the card until an entry without it follows.
+		if (!startsEmpty && restored.retiredLens && !withWorkflowDefinition(state).lens) publishWorkflow(state, true);
 		if (event.reason !== "new" && event.reason !== "fork") {
 			currentAttention ??= parkedAttention(state.orchestration);
 			const ticketId = state.ticketId ?? restoredContext?.ticket?.id;
