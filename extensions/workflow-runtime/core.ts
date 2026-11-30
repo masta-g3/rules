@@ -374,7 +374,9 @@ function runNodes(orchestration: WorkflowOrchestration): LensRunNode[] {
 	if (!orchestration.pr) return nodes;
 	const number = [...orchestration.pr.matchAll(GITHUB_PULL)][0]?.[1];
 	const committed = tickets.every((ticket) => ticket.state === "committed");
-	return [...nodes, { label: number ? `PR #${number}` : "PR", state: committed ? "active" : "pending", gate: true }];
+	// Hub drops the whole run for a node label over its limit, so an overlong number reads as a plain PR.
+	const label = number && `PR #${number}`.length <= STAGE_LABEL ? `PR #${number}` : "PR";
+	return [...nodes, { label, state: committed ? "active" : "pending", gate: true }];
 }
 
 function epicLens(orchestration: WorkflowOrchestration): WorkflowLens {

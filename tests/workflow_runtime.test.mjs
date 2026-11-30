@@ -1049,6 +1049,11 @@ test("an epic orchestration lens publishes one run node per ticket with the pull
   const done = lensOf([{ id: "a-001", state: "committed" }, { id: "a-002", state: "committed" }], "#12").run.nodes.at(-1);
   assert.deepEqual(done, { label: "PR", state: "active", gate: true });
   assert.equal(lensOf(six).run.nodes.some((node) => node.gate), false);
+  // A pull number keeps its label only while the label fits Hub's 24-character node limit.
+  const pull = (digits) => `https://github.com/o/r/pull/${"9".repeat(digits)}`;
+  const pair = [{ id: "a-001", state: "running" }, { id: "a-002", state: "committed" }];
+  assert.deepEqual(lensOf(pair, pull(20)).run.nodes.at(-1), { label: `PR #${"9".repeat(20)}`, state: "pending", gate: true });
+  assert.deepEqual(lensOf(pair, pull(21)).run.nodes.at(-1), { label: "PR", state: "pending", gate: true });
   // Mixed prefixes keep whole ids; a long id keeps its last 20 characters, and equal shortenings become positions.
   const mixed = lensOf([{ id: "api-001", state: "queued" }, { id: "web-001", state: "running", step: "review" }]).run.nodes;
   assert.deepEqual(mixed.map((node) => node.label), ["api-001", "web-001 RV"]);
