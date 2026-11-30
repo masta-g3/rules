@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import workflowRuntime from "../extensions/workflow-runtime/index.ts";
-import { applyPlanWidget, PlanWidget } from "../extensions/workflow-runtime/plan-widget.ts";
+import { applyPlanWidget, PLAN_WIDGET_KEY, PlanWidget } from "../extensions/workflow-runtime/plan-widget.ts";
 import { createSessionModelCall, resolveSessionModels } from "../extensions/workflow-runtime/session-model.ts";
 import { TodoPanel } from "../extensions/workflow-runtime/todo-panel.ts";
 import { parseWorkflowPlan } from "../extensions/workflow-runtime/workflow-plan.ts";
@@ -21,10 +21,14 @@ function harness(cwd, initialBranch = [], initialName, modelCall, readBinding) {
   const operations = [];
   const statuses = new Map();
   const widgets = new Map();
+  const planWidgets = [];
   let name = initialName;
   const ui = {
     theme: { fg: (_token, text) => text, bg: (_token, text) => text, bold: (text) => text },
-    setWidget(id, factory) { if (factory) widgets.set(id, factory); else widgets.delete(id); },
+    setWidget(id, factory) {
+      if (factory) widgets.set(id, factory); else widgets.delete(id);
+      if (id === PLAN_WIDGET_KEY) planWidgets.push(factory ? factory({}, ui.theme).render(80).join("\n") : undefined);
+    },
     setStatus(id, text) {
       if (text === undefined) statuses.delete(id); else statuses.set(id, text);
       operations.push({ kind: "status", id, text });
@@ -60,6 +64,8 @@ function harness(cwd, initialBranch = [], initialName, modelCall, readBinding) {
       handlers.set(event, list);
     },
     appendEntry(customType, data) {
+      // Hub reads position from the lens; no published entry carries the plan.
+      if (customType === "workflow-runtime") assert.equal("plan" in data, false);
       branch.push({ type: "custom", customType, data });
       operations.push({ kind: "append", customType, data });
     },
@@ -72,6 +78,9 @@ function harness(cwd, initialBranch = [], initialName, modelCall, readBinding) {
   workflowRuntime(pi, modelCall || readBinding ? { ...(modelCall ? { modelCall } : {}), ...(readBinding ? { readBinding } : {}) } : undefined);
   return {
     branch,
+    planWidgets,
+    // The rendered footer plan line, or undefined when the widget is cleared.
+    get planWidget() { return planWidgets.at(-1); },
     commands,
     shortcuts,
     tools,
@@ -202,6 +211,16 @@ test("a session without a step publishes no lens and clears a retired observed-t
   const fresh = harness("/tmp", [retired], "Debugging");
   await fresh.emit("session_start", { reason: "new" });
   assert.equal(fresh.branch.filter((entry) => entry.customType === "workflow-runtime").length, 1);
+
+  // A standalone Focus run stops at the boundary and publishes once without its mode.
+  const focus = { type: "custom", customType: "workflow-runtime", data: { execution: { mode: "focus", scope: "standalone", runId: "r", turnsCompleted: 1 } } };
+  for (const reason of ["startup", "resume", "reload"]) {
+    const resumed = harness("/tmp", [focus], "Debugging");
+    await resumed.emit("session_start", { reason });
+    assert.equal(resumed.branch.filter((entry) => entry.customType === "workflow-runtime").length, 2, reason);
+    assert.equal(resumed.latest("workflow-runtime").execution, undefined, reason);
+    assert.equal(resumed.latest("workflow-runtime").activeMode, undefined, reason);
+  }
 });
 
 test("an orchestration run and a subagent publish only their own lens", async () => {
@@ -258,7 +277,6 @@ test("compact-fork startup clears inherited producer state before its exact rece
       assert.equal(runtime.latest("workflow-runtime").activeStep, undefined);
       assert.equal(runtime.latest("workflow-runtime").ticketId, undefined);
       assert.equal(runtime.latest("workflow-runtime").execution, undefined);
-      assert.equal(runtime.latest("workflow-runtime").plan, undefined);
       assert.equal(runtime.latest("pi-agent-hub-context").ticket, undefined);
       assert.equal(runtime.latest("pi-agent-hub-context").attention, undefined);
       assert.deepEqual(runtime.latest("pi-agent-hub-context").worktree, {
@@ -536,6 +554,7 @@ test("workflow clear commands durably unlink the right projection and release na
     await runtime.tools.get("set_workflow_activity").execute("activity", { activityId: "review-complete" }, undefined, undefined, runtime.ctx);
     await runtime.emit("tool_execution_start", { toolName: "ask_user_question", toolCallId: "old-question", args: { questions: [{ question: "Old question?" }] } });
 
+    assert.match(runtime.planWidget, /0\/1 tasks/);
     const beforeMalformed = runtime.branch.length;
     await runtime.commands.get("wf-ticket").handler(" clear extra ", runtime.ctx);
     assert.equal(runtime.branch.length, beforeMalformed);
@@ -548,7 +567,7 @@ test("workflow clear commands durably unlink the right projection and release na
     assert.equal(unlinked.currentStepComplete, true);
     assert.deepEqual(unlinked.activityPasses, { "reviewing-implementation": 1, "review-complete": 1 });
     assert.equal(unlinked.ticketId, undefined);
-    assert.equal(unlinked.plan, undefined);
+    assert.equal(runtime.planWidget, undefined);
     assert.equal(unlinked.execution, undefined);
     assert.equal(runtime.latest("pi-agent-hub-context").ticket, undefined);
     assert.equal(runtime.latest("pi-agent-hub-context").attention, undefined);
@@ -658,7 +677,7 @@ test("clearing during a final plan read cannot restore progress or continue Focu
       await runtime.commands.get(command).handler(command === "wf-ticket" ? "clear" : "", runtime.ctx);
       await ending;
       await settle();
-      assert.equal(runtime.latest("workflow-runtime").plan, undefined);
+      assert.equal(runtime.latest("workflow-runtime").lens?.progress, undefined);
       assert.equal(runtime.latest("workflow-runtime").execution, undefined);
       assert.equal(runtime.latest("pi-agent-hub-context").ticket, undefined);
       assert.equal(runtime.operations.filter((operation) => operation.kind === "send-message" || operation.kind === "send-user").length, 0);
@@ -682,11 +701,228 @@ test("a delayed binding read cannot publish after workflow clear", async () => {
     const starting = runtime.emit("session_start", { reason: "resume" });
     await settle();
     await runtime.commands.get("wf-clear").handler("", runtime.ctx);
+    const cleared = runtime.branch.length;
     resolveBinding({ recordPath, recordId: "stale-record", ticket: "meta-001", authoredRoot: cwd, snapshot });
     await starting;
+    assert.equal(runtime.branch.length, cleared);
     assert.equal(runtime.latest("workflow-runtime").worktreeRecord, undefined);
+    assert.equal(runtime.latest("workflow-runtime").activeStep, undefined);
+    assert.equal(runtime.planWidget, undefined);
     assert.equal(runtime.latest("pi-agent-hub-context").worktree.cleared, true);
     assert.equal(runtime.latest("pi-agent-hub-context").worktree.repositories, undefined);
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+test("a resume mid-plan reads the plan file and publishes once, only on a change", async () => {
+  const cwd = await project();
+  const entries = (runtime) => runtime.branch.filter((entry) => entry.customType === "workflow-runtime").length;
+  const node = (completed, total) => [{ label: "Foundation", state: completed === total ? "done" : "active", progress: { completed, total } }];
+  try {
+    const live = harness(cwd, [], "Metadata redesign");
+    await live.emit("input", { source: "interactive", text: "/skill:execute meta-001" });
+    assert.deepEqual(live.latest("workflow-runtime").lens.stages, node(0, 1));
+    const saved = live.branch;
+    for (const reason of ["startup", "resume", "reload"]) {
+      // An unchanged resume appends nothing, but the footer line, the drawer and later publishes carry the plan.
+      const resumed = harness(cwd, saved, "Metadata redesign");
+      await resumed.emit("session_start", { reason });
+      assert.equal(entries(resumed), entries(live), reason);
+      assert.match(resumed.planWidget, /Phase 1\/1 · Foundation/, reason);
+      assert.match(resumed.planWidget, /0\/1 tasks · Next: Add contract/, reason);
+      await resumed.commands.get("wf-todos").handler("", resumed.ctx);
+      assert.equal(resumed.operations.at(-1).kind, "custom", reason);
+      await resumed.tools.get("start_focus").execute("focus", {}, undefined, undefined, resumed.ctx);
+
+      // A resume that stops Focus publishes one entry with the plan's nodes.
+      const stopped = harness(cwd, resumed.branch, "Metadata redesign");
+      await stopped.emit("session_start", { reason });
+      assert.equal(entries(stopped), entries(resumed) + 1, reason);
+      assert.equal(stopped.latest("workflow-runtime").execution, undefined, reason);
+      assert.deepEqual(stopped.latest("workflow-runtime").lens.stages, node(0, 1), reason);
+      assert.ok(stopped.operations.some((item) => item.kind === "notify" && /Focus mode stopped/.test(item.message)), reason);
+
+      // An entry from before the current definition is normalized once, with the plan's nodes.
+      const { steps: _steps, ...old } = live.latest("workflow-runtime");
+      const normalized = harness(cwd, [{ type: "custom", customType: "workflow-runtime", data: old }], "Metadata redesign");
+      await normalized.emit("session_start", { reason });
+      assert.equal(entries(normalized), 2, reason);
+      assert.equal(normalized.latest("workflow-runtime").steps.length, 5, reason);
+      assert.deepEqual(normalized.latest("workflow-runtime").lens.stages, node(0, 1), reason);
+    }
+
+    // An older entry's stored plan never outranks the plan file.
+    await writeFile(join(cwd, "agent-work/plans/meta-001.md"), "### Phase 1: Foundation\n- [x] Add contract\n- [ ] Add tests\n");
+    const older = { ...live.latest("workflow-runtime"), plan: { tasks: { completed: 0, total: 1 }, nextStep: "Add contract" } };
+    for (const reason of ["startup", "resume", "reload"]) {
+      const resumed = harness(cwd, [{ type: "custom", customType: "workflow-runtime", data: older }], "Metadata redesign");
+      await resumed.emit("session_start", { reason });
+      assert.equal(entries(resumed), 2, reason);
+      assert.deepEqual(resumed.latest("workflow-runtime").lens.stages, node(1, 2), reason);
+      assert.match(resumed.planWidget, /1\/2 tasks · Next: Add tests/, reason);
+    }
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+test("events during the resume plan read neither suppress nor duplicate its publish", async () => {
+  const cwd = await project();
+  const recordPath = join(cwd, "record.json");
+  const snapshot = { version: 1, recordId: "r", producer: "rules", revision: 1, updatedAt: 1, repositories: [
+    { sourcePath: cwd, worktreePath: cwd, branch: "task", role: "primary", state: "active" },
+  ] };
+  const entries = (runtime) => runtime.branch.filter((entry) => entry.customType === "workflow-runtime").length;
+  try {
+    const live = harness(cwd, [], "Metadata redesign");
+    await live.tools.get("set_workflow_ticket").execute("t", { ticketId: "meta-001" }, undefined, undefined, live.ctx);
+    await live.emit("input", { source: "interactive", text: "/skill:execute meta-001" });
+    await live.tools.get("start_focus").execute("focus", {}, undefined, undefined, live.ctx);
+    const saved = [...live.branch.filter((entry) => entry.customType !== "workflow-runtime"), { type: "custom", customType: "workflow-runtime", data: { ...live.latest("workflow-runtime"), worktreeRecord: recordPath } }];
+    for (const event of ["input", "agent_end"]) {
+      let release;
+      const gate = new Promise((resolve) => { release = resolve; });
+      const readBinding = async () => { await gate; return { recordPath, recordId: "r", ticket: "meta-001", authoredRoot: cwd, snapshot }; };
+      const resumed = harness(cwd, saved, "Metadata redesign", undefined, readBinding);
+      const starting = resumed.emit("session_start", { reason: "resume" });
+      await settle();
+      const during = event === "input"
+        ? resumed.emit("input", { source: "interactive", text: "Keep going." })
+        : resumed.emit("agent_end", { messages: [] });
+      release();
+      await Promise.all([starting, during]);
+      // The stopped Focus is published exactly once, with the plan's nodes.
+      assert.equal(entries(resumed), 2, event);
+      assert.equal(resumed.latest("workflow-runtime").execution, undefined, event);
+      assert.deepEqual(resumed.latest("workflow-runtime").lens.progress, { completed: 0, total: 1, unit: "tasks" }, event);
+      assert.ok(resumed.operations.some((item) => item.kind === "notify" && /Focus mode stopped/.test(item.message)), event);
+    }
+
+    // Focus restarted during the read is not reported as stopped.
+    let reopen;
+    const held = new Promise((resolve) => { reopen = resolve; });
+    const restarted = harness(cwd, saved, "Metadata redesign", undefined, async () => { await held; return { recordPath, recordId: "r", ticket: "meta-001", authoredRoot: cwd, snapshot }; });
+    const restarting = restarted.emit("session_start", { reason: "resume" });
+    await settle();
+    await restarted.tools.get("start_focus").execute("focus", {}, undefined, undefined, restarted.ctx);
+    reopen();
+    await restarting;
+    assert.equal(restarted.latest("workflow-runtime").execution.mode, "focus");
+    assert.ok(!restarted.operations.some((item) => item.kind === "notify" && /Focus mode stopped/.test(item.message)));
+
+    // A session that ends during the read writes nothing more.
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const ended = harness(cwd, saved, "Metadata redesign", undefined, async () => { await gate; return { recordPath, recordId: "r", ticket: "meta-001", authoredRoot: cwd, snapshot }; });
+    const starting = ended.emit("session_start", { reason: "resume" });
+    await settle();
+    await ended.emit("session_shutdown", { reason: "quit" });
+    const operations = ended.operations.length;
+    release();
+    await starting;
+    assert.equal(ended.operations.length, operations);
+    assert.equal(entries(ended), 1);
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+test("input during the resume plan read keeps an unchanged Review's acceptance gate", async () => {
+  const cwd = await project();
+  const recordPath = join(cwd, "record.json");
+  const snapshot = { version: 1, recordId: "r", producer: "rules", revision: 1, updatedAt: 1, repositories: [
+    { sourcePath: cwd, worktreePath: cwd, branch: "task", role: "primary", state: "active" },
+  ] };
+  try {
+    await writeFile(join(cwd, "agent-work/plans/meta-001.md"), "### Phase 1: Foundation\n- [x] Add contract\n## Acceptance Criteria\n- [ ] Contract holds\n");
+    const live = harness(cwd, [], "Metadata redesign", undefined, async () => ({ recordPath, recordId: "r", ticket: "meta-001", authoredRoot: cwd, snapshot }));
+    await live.tools.get("set_workflow_ticket").execute("t", { ticketId: "meta-001", worktreeRecord: recordPath }, undefined, undefined, live.ctx);
+    await live.emit("input", { source: "interactive", text: "/skill:review meta-001" });
+    await live.tools.get("set_workflow_activity").execute("accept", { activityId: "checking-acceptance" }, undefined, undefined, live.ctx);
+    assert.equal(live.latest("workflow-runtime").lens.list.label, "ACCEPT");
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const resumed = harness(cwd, live.branch, "Metadata redesign", undefined, async () => { await gate; return { recordPath, recordId: "r", ticket: "meta-001", authoredRoot: cwd, snapshot }; });
+    const count = resumed.branch.filter((entry) => entry.customType === "workflow-runtime").length;
+    const starting = resumed.emit("session_start", { reason: "resume" });
+    await settle();
+    const during = resumed.emit("input", { source: "interactive", text: "Keep going." });
+    release();
+    await Promise.all([starting, during]);
+    assert.equal(resumed.branch.filter((entry) => entry.customType === "workflow-runtime").length, count);
+    assert.equal(resumed.latest("workflow-runtime").lens.list.label, "ACCEPT");
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+test("a branch change during the resume plan read publishes nothing to the new branch", async () => {
+  const cwd = await project();
+  try {
+    const live = harness(cwd, [], "Metadata redesign");
+    await live.emit("input", { source: "interactive", text: "/skill:execute meta-001" });
+    await live.tools.get("start_focus").execute("focus", {}, undefined, undefined, live.ctx);
+    const resumed = harness(cwd, live.branch, "Metadata redesign");
+    const starting = resumed.emit("session_start", { reason: "resume" });
+    // Navigating the tree to a sibling keeps the shared history but not the leaf the restore started from.
+    const shared = resumed.branch.slice(0, -1);
+    resumed.branch.splice(0, resumed.branch.length, ...shared, { type: "custom", customType: "workflow-runtime", data: { activeStep: "plan-md" } });
+    await starting;
+    assert.equal(resumed.branch.length, shared.length + 1);
+    assert.equal(resumed.latest("workflow-runtime").activeStep, "plan-md");
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+test("a step publish during the resume plan read is completed once the plan is read", async () => {
+  const cwd = await project();
+  const recordPath = join(cwd, "record.json");
+  const snapshot = { version: 1, recordId: "r", producer: "rules", revision: 1, updatedAt: 1, repositories: [
+    { sourcePath: cwd, worktreePath: cwd, branch: "task", role: "primary", state: "active" },
+  ] };
+  try {
+    await writeFile(join(cwd, "agent-work/plans/meta-001.md"), "### Phase 1: Foundation\n- [x] Add contract\n## Acceptance Criteria\n- [ ] Contract holds\n");
+    const saved = [{ type: "custom", customType: "workflow-runtime", data: { activeStep: "review", ticketId: "meta-001", worktreeRecord: recordPath, activity: { id: "reviewing-implementation", label: "Reviewing changes" } } }];
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const resumed = harness(cwd, saved, "Metadata redesign", undefined, async () => { await gate; return { recordPath, recordId: "r", ticket: "meta-001", authoredRoot: cwd, snapshot }; });
+    const starting = resumed.emit("session_start", { reason: "resume" });
+    await settle();
+    await resumed.tools.get("set_workflow_activity").execute("accept", { activityId: "checking-acceptance" }, undefined, undefined, resumed.ctx);
+    assert.equal(resumed.latest("workflow-runtime").lens.list, undefined);
+    release();
+    await starting;
+    assert.equal(resumed.latest("workflow-runtime").lens.list.label, "ACCEPT");
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+test("a plan change that leaves the entry unchanged updates only the footer", async () => {
+  const cwd = await project();
+  try {
+    const runtime = harness(cwd, [], "Metadata redesign");
+    await runtime.emit("input", { source: "interactive", text: "/skill:commit meta-001" });
+    assert.match(runtime.planWidget, /0\/1 tasks/);
+    const count = runtime.branch.length;
+    await writeFile(join(cwd, "agent-work/plans/meta-001.md"), "### Phase 1: Foundation\n- [x] Add contract\n");
+    await runtime.emit("tool_execution_end", { toolName: "edit", toolCallId: "edit" });
+    assert.match(runtime.planWidget, /1\/1 tasks/);
+    assert.equal(runtime.branch.length, count);
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+test("a resumed Review whose plan file is gone drops its acceptance gate in one entry", async () => {
+  const cwd = await project();
+  const plan = join(cwd, "agent-work/plans/meta-001.md");
+  const entries = (runtime) => runtime.branch.filter((entry) => entry.customType === "workflow-runtime").length;
+  try {
+    await writeFile(plan, "### Phase 1: Foundation\n- [x] Add contract\n## Acceptance Criteria\n- [ ] Contract holds\n");
+    const live = harness(cwd, [], "Metadata redesign");
+    await live.emit("input", { source: "interactive", text: "/skill:review meta-001" });
+    await live.tools.get("set_workflow_activity").execute("accept", { activityId: "checking-acceptance" }, undefined, undefined, live.ctx);
+    assert.equal(live.latest("workflow-runtime").lens.list.label, "ACCEPT");
+    assert.equal(live.latest("workflow-runtime").lens.stages.at(-1).gate, true);
+    await rm(plan);
+    for (const reason of ["startup", "resume", "reload"]) {
+      const resumed = harness(cwd, live.branch, "Metadata redesign");
+      await resumed.emit("session_start", { reason });
+      assert.equal(entries(resumed), entries(live) + 1, reason);
+      const lens = resumed.latest("workflow-runtime").lens;
+      assert.equal(lens.list, undefined, reason);
+      assert.deepEqual(lens.stages.map((stage) => stage.label), ["review", "fix"], reason);
+      assert.equal(resumed.planWidget, undefined, reason);
+    }
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
@@ -732,7 +968,7 @@ test("explicit worktree binding owns ticket and plan refresh across resume", asy
     const runtime = harness(source);
     await runtime.tools.get("set_workflow_ticket").execute("ticket", { ticketId: "meta-001", worktreeRecord: recordPath }, undefined, undefined, runtime.ctx);
     await runtime.emit("input", { source: "interactive", text: "/skill:execute meta-001" });
-    assert.deepEqual(runtime.latest("workflow-runtime").plan.tasks, { completed: 2, total: 2 });
+    assert.deepEqual(runtime.latest("workflow-runtime").lens.progress, { completed: 2, total: 2, unit: "tasks" });
     assert.equal(runtime.latest("workflow-runtime").worktreeRecord, recordPath);
     assert.equal(runtime.latest("pi-agent-hub-context").worktree.recordId, "task-record");
 
@@ -742,17 +978,17 @@ test("explicit worktree binding owns ticket and plan refresh across resume", asy
     await writeFile(join(bound, "agent-work/features.yaml"), yaml.replace("agent-work/plans/meta-001.md", "agent-work/history/meta-001.md"));
     await rm(join(bound, "agent-work/plans/meta-001.md"));
     await runtime.emit("tool_execution_end", { toolName: "edit" });
-    assert.deepEqual(runtime.latest("workflow-runtime").plan.tasks, { completed: 3, total: 3 });
+    assert.deepEqual(runtime.latest("workflow-runtime").lens.progress, { completed: 3, total: 3, unit: "tasks" });
 
     const resumed = harness(source, runtime.branch, runtime.name);
     await resumed.emit("session_start", { reason: "resume" });
     assert.equal(resumed.latest("workflow-runtime").worktreeRecord, recordPath);
-    assert.deepEqual(resumed.latest("workflow-runtime").plan.tasks, { completed: 3, total: 3 });
+    assert.deepEqual(resumed.latest("workflow-runtime").lens.progress, { completed: 3, total: 3, unit: "tasks" });
 
     const archivedPlan = join(bound, "agent-work/history/meta-001.md");
     await rm(archivedPlan);
     await resumed.emit("tool_execution_end", { toolName: "edit" });
-    assert.equal(resumed.latest("workflow-runtime").plan, undefined);
+    assert.equal(resumed.latest("workflow-runtime").lens.progress, undefined);
     assert.equal(resumed.latest("pi-agent-hub-context").worktree.producer, "rules");
     assert.equal(resumed.latest("pi-agent-hub-context").worktree.revision, 2);
     assert.equal(resumed.latest("pi-agent-hub-context").worktree.repositories[0].state, "check-needed");
@@ -761,13 +997,13 @@ test("explicit worktree binding owns ticket and plan refresh across resume", asy
     await resumed.emit("tool_execution_end", { toolName: "edit" });
     assert.equal(resumed.latest("pi-agent-hub-context").worktree.producer, "rules");
     assert.equal(resumed.latest("pi-agent-hub-context").worktree.revision, 3);
-    assert.deepEqual(resumed.latest("workflow-runtime").plan.tasks, { completed: 3, total: 3 });
+    assert.deepEqual(resumed.latest("workflow-runtime").lens.progress, { completed: 3, total: 3, unit: "tasks" });
 
     const featuresPath = join(bound, "agent-work/features.yaml");
     const archivedYaml = await readFile(featuresPath, "utf8");
     await rm(featuresPath);
     await resumed.emit("tool_execution_end", { toolName: "edit" });
-    assert.equal(resumed.latest("workflow-runtime").plan, undefined);
+    assert.equal(resumed.latest("workflow-runtime").lens.progress, undefined);
     assert.equal(resumed.latest("pi-agent-hub-context").worktree.producer, "rules");
     assert.equal(resumed.latest("pi-agent-hub-context").worktree.revision, 4);
     assert.match(resumed.latest("pi-agent-hub-context").worktree.repositories[0].issue, /ticket/);
@@ -778,7 +1014,7 @@ test("explicit worktree binding owns ticket and plan refresh across resume", asy
 
     await rm(recordPath);
     await resumed.emit("tool_execution_end", { toolName: "edit" });
-    assert.equal(resumed.latest("workflow-runtime").plan, undefined);
+    assert.equal(resumed.latest("workflow-runtime").lens.progress, undefined);
     assert.equal(resumed.latest("pi-agent-hub-context").worktree.producer, "rules");
     assert.equal(resumed.latest("pi-agent-hub-context").worktree.revision, 6);
     assert.equal(resumed.latest("pi-agent-hub-context").worktree.repositories[0].state, "check-needed");
@@ -817,12 +1053,9 @@ test("ticket context precedes native name, ordinary turns stay stable, and plan 
     assert.equal(runtime.operations.filter((item) => item.kind === "name").length, names);
 
     await runtime.emit("input", { source: "interactive", text: "/skill:execute meta-001" });
-    assert.deepEqual(runtime.latest("workflow-runtime").plan.tasks, { completed: 0, total: 1 });
+    assert.deepEqual(runtime.latest("workflow-runtime").lens.progress, { completed: 0, total: 1, unit: "tasks" });
     await writeFile(join(cwd, "agent-work/plans/meta-001.md"), "### Phase 1: Foundation\n- [x] Add contract\n- [ ] Add tests\n");
     await runtime.emit("tool_execution_end", { toolName: "edit" });
-    assert.deepEqual(runtime.latest("workflow-runtime").plan.tasks, { completed: 1, total: 2 });
-    assert.equal(runtime.latest("workflow-runtime").plan.nextStep, "Add tests");
-    assert.equal(runtime.latest("workflow-runtime").plan.current, undefined);
     assert.deepEqual(runtime.latest("workflow-runtime").lens, {
       doing: "Add tests",
       stages: [{ label: "Foundation", state: "active", progress: { completed: 1, total: 2 } }],
@@ -932,25 +1165,25 @@ test("command, tool, and skill ticket switches clear old progress before publica
   try {
     const runtime = harness(cwd, [], "Metadata redesign");
     await runtime.emit("input", { source: "interactive", text: "/skill:execute meta-001" });
-    assert.ok(runtime.latest("workflow-runtime").plan);
+    assert.ok(runtime.latest("workflow-runtime").lens.progress);
 
     let start = runtime.branch.length;
     await runtime.commands.get("wf-ticket").handler("other-001", runtime.ctx);
     let switched = runtime.branch.slice(start).filter((entry) => entry.customType === "workflow-runtime" && entry.data.ticketId === "other-001");
     assert.ok(switched.length > 0);
-    assert.ok(switched.every((entry) => entry.data.plan === undefined));
+    assert.ok(switched.every((entry) => entry.data.lens.progress === undefined));
 
     start = runtime.branch.length;
     await runtime.tools.get("set_workflow_ticket").execute("switch", { ticketId: "meta-001" }, undefined, undefined, runtime.ctx);
     switched = runtime.branch.slice(start).filter((entry) => entry.customType === "workflow-runtime" && entry.data.ticketId === "meta-001");
     assert.ok(switched.length > 0);
-    assert.equal(switched[0].data.plan, undefined);
+    assert.equal(switched[0].data.lens.progress, undefined);
 
     start = runtime.branch.length;
     await runtime.emit("input", { source: "interactive", text: "/skill:review other-001" });
     switched = runtime.branch.slice(start).filter((entry) => entry.customType === "workflow-runtime" && entry.data.ticketId === "other-001");
     assert.ok(switched.length > 0);
-    assert.ok(switched.every((entry) => entry.data.plan === undefined));
+    assert.equal(runtime.planWidget, undefined);
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
@@ -959,12 +1192,12 @@ test("focus ticket switches refresh canonical context, name, and plan", async ()
   try {
     const runtime = harness(cwd, [], "Metadata redesign");
     await runtime.emit("input", { source: "interactive", text: "/skill:execute meta-001" });
-    assert.ok(runtime.latest("workflow-runtime").plan);
+    assert.ok(runtime.latest("workflow-runtime").lens.progress);
 
     await runtime.emit("input", { source: "interactive", text: "/skill:focus other-001" });
     assert.match(runtime.renderWorkflow(80), /^✓ Plan ─ [◇◆] Focus ─ · Review ─ · Reflect ─ · Commit/);
     assert.equal(runtime.latest("workflow-runtime").ticketId, "other-001");
-    assert.equal(runtime.latest("workflow-runtime").plan, undefined);
+    assert.equal(runtime.latest("workflow-runtime").lens.progress, undefined);
     assert.equal(runtime.latest("pi-agent-hub-context").ticket.id, "other-001");
     assert.equal(runtime.name, "Other ticket");
   } finally { await rm(cwd, { recursive: true, force: true }); }
@@ -1693,7 +1926,7 @@ test("managed primary cwd owns ticket context and plan reads", async () => {
       subtitle: "Simplify cross package session context",
       description: "User can rely on one context.",
     });
-    assert.deepEqual(runtime.latest("workflow-runtime").plan.tasks, { completed: 0, total: 1 });
+    assert.deepEqual(runtime.latest("workflow-runtime").lens.progress, { completed: 0, total: 1, unit: "tasks" });
     assert.equal("cwd" in runtime.latest("workflow-runtime"), false);
     assert.equal("cwd" in runtime.latest("pi-agent-hub-context"), false);
   } finally {

@@ -110,8 +110,6 @@ type CustomEntry = {
 type RestoredState = {
 	state: WorkflowState;
 	steps?: unknown;
-	// The latest entry of a session without a step or run still carries a lens: a retired observed-tool track.
-	retiredLens?: true;
 };
 
 type RuntimeEventDetails = {
@@ -224,17 +222,28 @@ function findLatestContext(entries: unknown[]): PiAgentHubContextV1 | undefined 
 	return undefined;
 }
 
-function findLatestState(entries: unknown[]): RestoredState {
+function findLatestEntry(entries: unknown[]): CustomEntry["data"] {
 	for (let i = entries.length - 1; i >= 0; i--) {
 		const entry = entries[i] as CustomEntry;
-		if (entry?.type === "custom" && entry.customType === ENTRY_TYPE && entry.data) {
-			// Workflow display fields are recomputed.
-			const { steps, activeMode: _activeMode, lens: _lens, heldStep, ...state } = entry.data;
-			return { state: heldStep ? { ...state, activeStep: heldStep } : state, steps,
-				...(!state.activeStep && !heldStep && !state.orchestration && _lens ? { retiredLens: true as const } : {}) };
-		}
+		if (entry?.type === "custom" && entry.customType === ENTRY_TYPE && entry.data) return entry.data;
 	}
-	return { state: {} };
+	return undefined;
+}
+
+function findLatestState(entries: unknown[]): RestoredState {
+	const data = findLatestEntry(entries);
+	if (!data) return { state: {} };
+	// Workflow display fields are recomputed, and the plan is read from its file: an older entry's copy may be stale.
+	const { steps, activeMode: _activeMode, lens: _lens, heldStep, plan: _plan, ...state } = data;
+	return { state: heldStep ? { ...state, activeStep: heldStep } : state, steps };
+}
+
+// Key order and the fields a restore recomputes or drops do not count as a change.
+function canonicalEntry(entry: Record<string, unknown>): string {
+	const { plan: _plan, updatedAt: _updatedAt, ...rest } = entry;
+	return JSON.stringify(rest, (_key, value) => value && typeof value === "object" && !Array.isArray(value)
+		? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)))
+		: value);
 }
 
 function renderTicket(theme: ExtensionContext["ui"]["theme"], ticketId?: string): string {
@@ -443,6 +452,8 @@ export default function workflowRuntime(
 	let recoveryPending = false;
 	let lastAdvanceShortcutAt = 0;
 	let generation = 0;
+	// Changes at each session start and shutdown and at each clear, so a restore still reading is abandoned.
+	let restoreRun = 0;
 	let automaticNamingStarted = false;
 	let currentAttention: SessionAttention | undefined;
 	let currentProgress: ProgressNote | undefined;
@@ -450,13 +461,8 @@ export default function workflowRuntime(
 	let progressPending = false;
 	// Counts agent turns, so a progress note that lands late cannot predict a turn already running.
 	let turn = 0;
-	let lastPublishedWorkflow = "";
-	const publishWorkflow = (nextState = state, force = false) => {
-		const snapshot = withWorkflowDefinition(nextState);
-		const comparable = JSON.stringify({ ...snapshot, updatedAt: 0 });
-		if (!force && (!lastPublishedWorkflow && !snapshot.lens || comparable === lastPublishedWorkflow)) return;
-		lastPublishedWorkflow = comparable;
-		pi.appendEntry(ENTRY_TYPE, { ...snapshot, updatedAt: Date.now() });
+	const publishWorkflow = (nextState: WorkflowState) => {
+		pi.appendEntry(ENTRY_TYPE, { ...withWorkflowDefinition(nextState), updatedAt: Date.now() });
 	};
 	let deferredWorkflowInputs: Array<{ name: string; ticketId?: string; text: string }> = [];
 	// Commit-step bash calls in flight: their step run, closeout kinds and each workspace repo's HEAD reflog length at start.
@@ -477,14 +483,14 @@ export default function workflowRuntime(
 		applyWidget(ctx, state, metadataStatus);
 	};
 
-	const setState = (pi: ExtensionAPI, ctx: ExtensionContext, nextState: WorkflowState): WorkflowState => {
+	const setState = (pi: ExtensionAPI, ctx: ExtensionContext, nextState: WorkflowState, publish = true): WorkflowState => {
 		// A new step run or ticket, or facts that were just cleared, start a new facts run.
 		if (nextState.activeStep !== state.activeStep || nextState.ticketId !== state.ticketId || (state.stepFacts && !nextState.stepFacts)) {
 			factsRun += 1;
 			pendingCommitCalls.clear();
 		}
 		const updated = { ...nextState, updatedAt: Date.now() };
-		publishWorkflow(updated, true);
+		if (publish) publishWorkflow(updated);
 		applyWidget(ctx, updated, metadataStatus);
 		applyPlanWidget(ctx, updated.plan);
 		return updated;
@@ -506,6 +512,7 @@ export default function workflowRuntime(
 		baseState: WorkflowState = state,
 	): WorkflowState => {
 		generation += 1;
+		restoreRun += 1;
 		metadataEpoch += 1;
 		metadataRequest += 1;
 		settledMetadataRequest = metadataRequest;
@@ -635,7 +642,7 @@ export default function workflowRuntime(
 		}
 	};
 
-	const refreshPlan = async (ctx: ExtensionContext) => {
+	const refreshPlan = async (ctx: ExtensionContext, publish = true) => {
 		const requestGeneration = generation;
 		const requestedTicketId = state.ticketId;
 		const requestedBinding = state.worktreeRecord;
@@ -658,7 +665,11 @@ export default function workflowRuntime(
 		}
 		const projection = state.activeStep ? result.projection : undefined;
 		const current = JSON.stringify(state.plan);
-		if (JSON.stringify(projection) !== current) state = setState(pi, ctx, { ...state, plan: projection });
+		if (JSON.stringify(projection) !== current) {
+			const next = { ...state, plan: projection };
+			// A plan change that leaves the entry unchanged, such as a task checked during Commit, only updates the footer.
+			state = setState(pi, ctx, next, publish && canonicalEntry(withWorkflowDefinition(next)) !== canonicalEntry(withWorkflowDefinition(state)));
+		}
 		else applyPlanWidget(ctx, state.plan);
 		return { ticket: requestedTicket, plan: result.plan };
 	};
@@ -669,6 +680,7 @@ export default function workflowRuntime(
 		rename = true,
 		attention?: typeof currentAttention,
 		awaitGeneratedName = false,
+		publish = true,
 	) => {
 		const requestGeneration = ++generation;
 		const requestedBinding = state.worktreeRecord;
@@ -715,7 +727,7 @@ export default function workflowRuntime(
 			};
 			void applyGeneratedName();
 		}
-		await refreshPlan(ctx);
+		await refreshPlan(ctx, publish);
 		return nameApplied;
 	};
 
@@ -1441,7 +1453,6 @@ export default function workflowRuntime(
 		const restoredContext = startsEmpty ? undefined : branchContext;
 		worktreeLifecycle = compactForkStartup || event.reason === "fork" ? branchContext?.worktree : restoredContext?.worktree;
 		currentProgress = restoredContext?.progress;
-		lastPublishedWorkflow = "";
 		progressTicketId = restoredContext?.ticket?.id;
 		lastPublishedContext = branchContext ? JSON.stringify({ ...branchContext, updatedAt: 0 }) : "";
 		const restoredRequestQuestion = restoredContext?.attention?.kind === "question" && restoredContext.attention.requestId !== undefined;
@@ -1474,29 +1485,42 @@ export default function workflowRuntime(
 			automaticNamingStarted = false;
 			ticketContext = undefined;
 			ticketName = undefined;
-		}
-		if (result.effects.length || normalizeDefinition || staleWaiting) {
-			state = setState(pi, ctx, result.state);
-			applyEffects(pi, ctx, () => state, result.effects, continuationQueue);
-		} else {
 			state = result.state;
 			applyWidget(ctx, state, metadataStatus);
 			applyPlanWidget(ctx, state.plan);
+			return;
 		}
-		// Hub reads the latest entry, so a retired track stays on the card until an entry without it follows.
-		if (!startsEmpty && restored.retiredLens && !withWorkflowDefinition(state).lens) publishWorkflow(state, true);
-		if (event.reason !== "new" && event.reason !== "fork") {
-			currentAttention ??= parkedAttention(state.orchestration);
-			const ticketId = state.ticketId ?? restoredContext?.ticket?.id;
-			if (ticketId) await selectTicket(ctx, ticketId, false, currentAttention);
-			else if (currentAttention) publishContext(currentAttention);
-		}
-		// A saved Execute lens may describe a tool that cannot survive this process boundary.
-		if (!startsEmpty && state.activeStep === "execute") publishWorkflow();
+		// A restored session publishes once, after the plan file is read, and only what differs from the latest entry.
+		state = setState(pi, ctx, result.state, false);
+		const run = ++restoreRun;
+		const restoredTicketId = state.ticketId;
+		const leaf = branch.at(-1);
+		// A clear, a ticket switch, a move off this branch or the session's end during the read owns the workflow now.
+		const abandoned = () => run !== restoreRun || state.ticketId !== restoredTicketId
+			|| (leaf !== undefined && !ctx.sessionManager.getBranch().includes(leaf));
+		currentAttention ??= parkedAttention(state.orchestration);
+		const ticketId = state.ticketId ?? restoredContext?.ticket?.id;
+		if (ticketId) {
+			const readGeneration = generation + 1;
+			await selectTicket(ctx, ticketId, false, currentAttention, false, false);
+			// Other input may have canceled that read; a canceled read is not a missing plan. refreshPlan cancels nothing newer.
+			if (readGeneration !== generation && restoredTicketId) while (!abandoned() && !(await refreshPlan(ctx, false)));
+		} else if (currentAttention) publishContext(currentAttention);
+		if (abandoned()) return;
+		// A Focus run started during the read is not the one the boundary stopped.
+		if (!state.execution) applyEffects(pi, ctx, () => state, result.effects, continuationQueue);
+		// Hub reads the latest entry: a stopped Focus, an old definition, a stale lens or question must not stay on the card.
+		// It is read after the plan, since another path may have published meanwhile.
+		const latestEntry = findLatestEntry(ctx.sessionManager.getBranch());
+		const published = withWorkflowDefinition(state);
+		// Only an active workflow is rewritten for an old step definition.
+		const compared = latestEntry && (normalizeDefinition ? latestEntry : { ...latestEntry, steps: published.steps });
+		if (compared && canonicalEntry(published) !== canonicalEntry(compared)) publishWorkflow(state);
 	});
 
 	pi.on("session_shutdown", async (_event, ctx) => {
 		generation += 1;
+		restoreRun += 1;
 		metadataRequest += 1;
 		recoveryPending = false;
 		deferredWorkflowInputs = [];
