@@ -494,8 +494,8 @@ export function restoreReachedDone(state: WorkflowState): WorkflowState {
 	return done && state.activityPasses?.[done.id] ? setWorkflowActivity(state, done.id) : state;
 }
 
+// The plan feeds only the lens; the entry does not carry it.
 export type WorkflowRuntimeEntryData = Omit<WorkflowState, "plan"> & {
-	plan?: Omit<WorkflowPlanDisplay, "current" | "criteria" | "written">;
 	// The parent's step while the orchestration lens is published without a rail position.
 	heldStep?: StepName;
 	steps: WorkflowStepDefinition[];
@@ -513,13 +513,11 @@ export function withWorkflowDefinition(state: WorkflowState): WorkflowRuntimeEnt
 		: undefined;
 	const orchestrated = orchestrationLens(state);
 	const lens = orchestrated ?? workflowLens(state);
-	// File existence, task window and criteria feed only the lens; the published plan keeps counts and phases.
-	const { current: _current, criteria: _criteria, written: _written, ...plan } = state.plan ?? {};
 	// Hub shows an orchestration lens without a rail, so the parent's step moves out of activeStep.
-	const { activeStep, ...unpositioned } = state;
+	const { plan: _plan, ...published } = state;
+	const { activeStep, ...unpositioned } = published;
 	return {
-		...(orchestrated && activeStep ? { ...unpositioned, heldStep: activeStep } : state),
-		...(state.plan ? { plan: plan as Omit<WorkflowPlanDisplay, "current" | "criteria" | "written"> } : {}),
+		...(orchestrated && activeStep ? { ...unpositioned, heldStep: activeStep } : published),
 		steps: WORKFLOW_DEFINITION.map((step) => ({ ...step })),
 		...(activeMode ? { activeMode } : {}),
 		...(lens ? { lens } : {}),
