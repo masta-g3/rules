@@ -358,8 +358,7 @@ test("execute publishes the plan's phases as nodes and the active phase's tasks"
       before: 0, after: 0, progress: { completed: 1, total: 3 },
     },
   });
-  assert.equal("current" in entry.plan, false);
-  assert.deepEqual(entry.plan.tasks, { completed: 3, total: 6 });
+  assert.equal("plan" in entry, false);
 
   const lines = (count, done) => Array.from({ length: count }, (_, index) => `- [${index < done ? "x" : " "}] Task ${index}`).join("\n");
   const long = withWorkflowDefinition({ activeStep: "execute", plan: parseWorkflowPlan(`### Phase 1: Long\n${lines(20, 6)}`).projection }).lens.list;
@@ -389,6 +388,18 @@ test("execute publishes the plan's phases as nodes and the active phase's tasks"
   assert.deepEqual(withWorkflowDefinition({ activeStep: "execute" }).lens, { doing: "Implementing" });
   assert.equal(withWorkflowDefinition({ plan: projection }).lens, undefined);
   assert.equal(withWorkflowDefinition({ activeStep: "execute", plan: projection, currentStepComplete: true }).lens, undefined);
+});
+
+test("no published entry carries the plan", () => {
+  const { projection } = parseWorkflowPlan("## Phase 1: Build\n- [x] A\n- [ ] B\n## Acceptance Criteria\n- [ ] Works");
+  for (const step of WORKFLOW_DEFINITION.map((item) => item.id)) {
+    const state = { ...startWorkflowStep({ ticketId: "x-001" }, step), plan: projection };
+    for (const variant of [state, { ...state, currentStepComplete: true }, { ...state, orchestration: { tickets: [{ id: "x-001", state: "running", step }] } }]) {
+      assert.equal("plan" in withWorkflowDefinition(variant), false, step);
+    }
+  }
+  // The lens still carries what the plan feeds it.
+  assert.deepEqual(withWorkflowDefinition({ activeStep: "execute", plan: projection }).lens.progress, { completed: 1, total: 2, unit: "tasks" });
 });
 
 test("execute sits on the acceptance gate until every criterion is checked", () => {
@@ -434,9 +445,7 @@ test("plan lens exists without checkboxes and carries no criteria meter", async 
     assert.equal(lens.progress, undefined);
     assert.deepEqual(lens.list, { label: "DRAFT", head: "0 tasks · 2 criteria", items: [{ state: "done", text: "plan written" }], before: 0, after: 0 });
     assert.equal(withWorkflowDefinition(setWorkflowActivity(state, "reviewing-plan")).lens.doing, "critic pass 1");
-    const published = withWorkflowDefinition(state).plan;
-    assert.equal("written" in published, false);
-    assert.equal("criteria" in published, false);
+    assert.equal("plan" in withWorkflowDefinition(state), false);
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
@@ -505,7 +514,7 @@ test("parseWorkflowPlan keeps acceptance criteria apart from tasks", () => {
   const long = parseWorkflowPlan(`## Acceptance Criteria\n- [ ] ${"word ".repeat(30)}`).projection.criteria.items[0].text;
   assert.deepEqual([long.length, long.endsWith("word")], [99, true]);
   // The criteria feed the lens only.
-  assert.equal("criteria" in withWorkflowDefinition({ activeStep: "plan-md", plan: parseWorkflowPlan(text).projection }).plan, false);
+  assert.equal("plan" in withWorkflowDefinition({ activeStep: "plan-md", plan: parseWorkflowPlan(text).projection }), false);
 });
 
 test("plan-md lens lists plan facts, answered and waiting questions, and the critic pass", () => {
@@ -1015,6 +1024,47 @@ test("an epic orchestration lens counts commits and windows 24 tickets to 12 ope
   assert.equal(linked("https://github.com/masta-g3/homepage/pull/23 (draft)"), "PR #23 (draft)");
   assert.equal(linked("https://example.com/pull/7"), "PR https://example.com/pull/7");
   assert.deepEqual(parkedAttention(orchestration), { requestId: orchestration.tickets[4].requestId, kind: "blocked", text: "e-005 parked · Which CDN?" });
+});
+
+test("an epic orchestration lens publishes one run node per ticket with the pull request as the gate", () => {
+  const lensOf = (tickets, pr) => withWorkflowDefinition({ orchestration: setOrchestration(undefined, { tickets, ...(pr ? { pr } : {}) }, "seed") }).lens;
+  const six = [
+    { id: "web-parity-001", state: "committed", commit: "9f3e21a" }, { id: "web-parity-002", state: "committed" },
+    { id: "web-parity-003", state: "running", step: "execute" }, { id: "web-parity-004", state: "gated", step: "review" },
+    { id: "web-parity-005", state: "parked" }, { id: "web-parity-006", state: "queued" },
+  ];
+  const lens = lensOf(six, "https://github.com/masta-g3/homepage/pull/41");
+  assert.deepEqual(lens.run, { label: "RUN", nodes: [
+    { label: "001", state: "done" }, { label: "002", state: "done" }, { label: "003 EX", state: "active" }, { label: "004 RV", state: "active" },
+    { label: "005", state: "attention" }, { label: "006", state: "pending" }, { label: "PR #41", state: "pending", gate: true },
+  ] });
+  assert.equal(lens.stages, undefined);
+  assert.deepEqual(lens.progress, { completed: 2, total: 6, unit: "committed" });
+  assert.equal(lens.summary, "2 running · 1 parked · 1 queued");
+  assert.equal(lens.list.label, "TIX");
+  assert.equal(lens.list.head, "PR #41");
+  // A running ticket without a step shows its id alone; a PR that is not a GitHub pull URL is a bare gate.
+  const plain = lensOf([{ id: "a-001", state: "running" }, { id: "a-002", state: "committed" }], "#12 draft").run.nodes;
+  assert.deepEqual(plain, [{ label: "001", state: "active" }, { label: "002", state: "done" }, { label: "PR", state: "pending", gate: true }]);
+  const done = lensOf([{ id: "a-001", state: "committed" }, { id: "a-002", state: "committed" }], "#12").run.nodes.at(-1);
+  assert.deepEqual(done, { label: "PR", state: "active", gate: true });
+  assert.equal(lensOf(six).run.nodes.some((node) => node.gate), false);
+  // A pull number keeps its label only while the label fits Hub's 24-character node limit.
+  const pull = (digits) => `https://github.com/o/r/pull/${"9".repeat(digits)}`;
+  const pair = [{ id: "a-001", state: "running" }, { id: "a-002", state: "committed" }];
+  assert.deepEqual(lensOf(pair, pull(20)).run.nodes.at(-1), { label: `PR #${"9".repeat(20)}`, state: "pending", gate: true });
+  assert.deepEqual(lensOf(pair, pull(21)).run.nodes.at(-1), { label: "PR", state: "pending", gate: true });
+  // Mixed prefixes keep whole ids; a long id keeps its last 20 characters, and equal shortenings become positions.
+  const mixed = lensOf([{ id: "api-001", state: "queued" }, { id: "web-001", state: "running", step: "review" }]).run.nodes;
+  assert.deepEqual(mixed.map((node) => node.label), ["api-001", "web-001 RV"]);
+  const long = (head) => `${head}-${"x".repeat(70)}-001`;
+  const longs = lensOf([{ id: long("a"), state: "running", step: "execute" }, { id: "zz-002", state: "queued" }, { id: long("b"), state: "queued" }, { id: `${"c".repeat(60)}-003`, state: "gated", step: "commit" }]).run.nodes;
+  assert.deepEqual(longs.map((node) => node.label), ["#1 EX", "zz-002", "#3", `…${"c".repeat(16)}-003 CM`]);
+  assert.ok(longs.every((node) => [...node.label].length <= 24));
+  // Twenty-four tickets give 24 nodes and the gate; one ticket publishes no run.
+  const many = Array.from({ length: 24 }, (_, index) => ({ id: `e-${String(index + 1).padStart(3, "0")}`, state: "queued" }));
+  assert.equal(lensOf(many, "#1").run.nodes.length, 25);
+  assert.equal(lensOf(many.slice(0, 1), "#1").run, undefined);
 });
 
 test("a single-ticket orchestration lens shows the runner's rail with explicit gates", () => {
