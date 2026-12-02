@@ -1442,17 +1442,17 @@ test("explicit session-name-refresh awaits its model result and reports", async 
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
-test("session metadata models are fixed to Luna then Spark", async () => {
+test("session metadata models are fixed to Luna then Haiku", async () => {
   const active = { provider: "openai-codex", id: "gpt-5.6-sol" };
   const candidates = new Map([
-    ["gpt-5.6-luna", { provider: "openai-codex", id: "gpt-5.6-luna" }],
+    ["claude-haiku-5-5", { provider: "claude-code", id: "claude-haiku-5-5" }],
     ["gpt-6-luna", { provider: "openai-codex", id: "gpt-6-luna" }],
   ]);
   const authenticated = [];
   const resolved = await resolveSessionModels({
     model: active,
     modelRegistry: {
-      find(provider, id) { return provider === "openai-codex" ? candidates.get(id) : undefined; },
+      find(provider, id) { return candidates.get(id)?.provider === provider ? candidates.get(id) : undefined; },
       async getApiKeyAndHeaders(model) {
         authenticated.push(model.id);
         return { ok: true, apiKey: "test-key" };
@@ -1460,14 +1460,14 @@ test("session metadata models are fixed to Luna then Spark", async () => {
     },
   });
 
-  assert.deepEqual(resolved.map(({ model }) => model.id), ["gpt-6-luna", "gpt-5.6-luna"]);
-  assert.deepEqual(authenticated, ["gpt-6-luna", "gpt-5.6-luna"]);
+  assert.deepEqual(resolved.map(({ model }) => model.id), ["gpt-6-luna", "claude-haiku-5-5"]);
+  assert.deepEqual(authenticated, ["gpt-6-luna", "claude-haiku-5-5"]);
   assert.equal(authenticated.includes(active.id), false);
 });
 
 test("metadata calls use medium reasoning, five seconds, and skip unsupported models", async () => {
   const candidates = new Map([
-    ["gpt-5.6-luna", { provider: "openai-codex", id: "gpt-5.6-luna" }],
+    ["claude-haiku-5-5", { provider: "claude-code", id: "claude-haiku-5-5" }],
     ["gpt-6-luna", { provider: "openai-codex", id: "gpt-6-luna" }],
   ]);
   const options = [];
@@ -1485,36 +1485,36 @@ test("metadata calls use medium reasoning, five seconds, and skip unsupported mo
   });
   const ctx = {
     modelRegistry: {
-      find(provider, id) { return provider === "openai-codex" ? candidates.get(id) : undefined; },
+      find(provider, id) { return candidates.get(id)?.provider === provider ? candidates.get(id) : undefined; },
       async getApiKeyAndHeaders() { return { ok: true, apiKey: "test-key" }; },
     },
   };
 
   const first = await call(ctx, "prompt", "input", 64);
   assert.equal(first.outcome, "success");
-  assert.equal(first.model, "gpt-5.6-luna");
+  assert.equal(first.model, "claude-haiku-5-5");
   assert.deepEqual(first.attempts.map((attempt) => [attempt.model, attempt.failure?.kind ?? attempt.outcome]), [
     ["gpt-6-luna", "unsupported"],
-    ["gpt-5.6-luna", "success"],
+    ["claude-haiku-5-5", "success"],
   ]);
   assert.ok(options.every((item) => item.reasoningEffort === "medium" && item.timeoutMs === 5_000));
 
   options.length = 0;
   const second = await call(ctx, "prompt", "input", 64);
   assert.equal(second.outcome, "success");
-  assert.deepEqual(options.map((item) => item.model), ["gpt-5.6-luna"]);
+  assert.deepEqual(options.map((item) => item.model), ["claude-haiku-5-5"]);
   assert.deepEqual(second.skippedModels, ["gpt-6-luna"]);
 
   call.reset();
   options.length = 0;
   const afterReset = await call(ctx, "prompt", "input", 64);
   assert.equal(afterReset.outcome, "success");
-  assert.deepEqual(options.map((item) => item.model), ["gpt-6-luna", "gpt-5.6-luna"]);
+  assert.deepEqual(options.map((item) => item.model), ["gpt-6-luna", "claude-haiku-5-5"]);
 });
 
 test("a reset isolates unsupported-model state from an older in-flight call", async () => {
   const candidates = new Map([
-    ["gpt-5.6-luna", { provider: "openai-codex", id: "gpt-5.6-luna" }],
+    ["claude-haiku-5-5", { provider: "claude-code", id: "claude-haiku-5-5" }],
     ["gpt-6-luna", { provider: "openai-codex", id: "gpt-6-luna" }],
   ]);
   const attempted = [];
@@ -1528,12 +1528,12 @@ test("a reset isolates unsupported-model state from an older in-flight call", as
         return new Promise((resolve) => { finishOldLuna = resolve; });
       }
       if (model.id === "gpt-6-luna") return { stopReason: "stop", content: [{ type: "text", text: "Fresh Luna" }] };
-      return { stopReason: "stop", content: [{ type: "text", text: "Spark Fallback" }] };
+      return { stopReason: "stop", content: [{ type: "text", text: "Haiku Fallback" }] };
     },
   });
   const ctx = {
     modelRegistry: {
-      find(provider, id) { return provider === "openai-codex" ? candidates.get(id) : undefined; },
+      find(provider, id) { return candidates.get(id)?.provider === provider ? candidates.get(id) : undefined; },
       async getApiKeyAndHeaders() { return { ok: true, apiKey: "test-key" }; },
     },
   };
@@ -1552,13 +1552,13 @@ test("a reset isolates unsupported-model state from an older in-flight call", as
 
 test("metadata model resolution distinguishes missing authentication", async () => {
   const candidates = new Map([
-    ["gpt-5.6-luna", { provider: "openai-codex", id: "gpt-5.6-luna" }],
+    ["claude-haiku-5-5", { provider: "claude-code", id: "claude-haiku-5-5" }],
     ["gpt-6-luna", { provider: "openai-codex", id: "gpt-6-luna" }],
   ]);
   const call = createSessionModelCall({ complete: async () => assert.fail("completion must not run") });
   const result = await call({
     modelRegistry: {
-      find(provider, id) { return provider === "openai-codex" ? candidates.get(id) : undefined; },
+      find(provider, id) { return candidates.get(id)?.provider === provider ? candidates.get(id) : undefined; },
       async getApiKeyAndHeaders() { return { ok: false }; },
     },
   }, "prompt", "input", 64);
@@ -1619,7 +1619,7 @@ test("metadata status badge and command report timeout without login advice", as
       model: "gpt-6-luna",
       latencyMs: 5_000,
       attempts: [{ model: "gpt-6-luna", latencyMs: 5_000, outcome: "failure", failure: { kind: "timeout", message: "Request timed out after 5000ms" } }],
-      skippedModels: ["gpt-5.6-luna"],
+      skippedModels: ["claude-haiku-5-5"],
     }));
     await runtime.emit("session_start", { reason: "new" });
     assert.equal(runtime.status("session-metadata"), undefined);
@@ -1638,7 +1638,7 @@ test("metadata status badge and command report timeout without login advice", as
     assert.match(report, /gpt-6-luna/);
     assert.match(report, /5000 ms/);
     assert.match(report, /timeout/i);
-    assert.match(report, /gpt-5\.6-luna/);
+    assert.match(report, /claude-haiku-5-5/);
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
@@ -1647,7 +1647,7 @@ test("authentication failures use the auth badge and login advice", async () => 
   try {
     const runtime = harness(cwd, [], undefined, async () => ({
       outcome: "failure",
-      failure: { kind: "authentication", message: "OpenAI Codex authentication is unavailable" },
+      failure: { kind: "authentication", message: "Authentication is unavailable" },
       latencyMs: 0,
       attempts: [],
       skippedModels: [],
@@ -1656,7 +1656,7 @@ test("authentication failures use the auth badge and login advice", async () => 
     await settle();
     assert.match(runtime.renderWorkflow(80), /◇× meta/);
     const warning = runtime.operations.find((item) => item.kind === "notify" && item.level === "warning");
-    assert.match(warning.message, /\/login openai-codex\./);
+    assert.match(warning.message, /\/login openai-codex or \/login claude-code\./);
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 

@@ -4,7 +4,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 const SESSION_MODELS = [
 	{ provider: "openai-codex", id: "gpt-6-luna" },
-	{ provider: "openai-codex", id: "gpt-5.6-luna" },
+	{ provider: "claude-code", id: "claude-haiku-5-5" },
 ] as const;
 
 export type ModelAuth = { model: Model<Api>; apiKey: string; headers?: Record<string, string> };
@@ -106,7 +106,7 @@ export function createSessionModelCall(dependencies: SessionModelDependencies = 
 
 		if (resolution.models.length === 0) {
 			const failure: MetadataFailure = resolution.found > 0 && resolution.authenticationFailures === resolution.found
-				? { kind: "authentication", message: "OpenAI Codex authentication is unavailable for the session metadata models." }
+				? { kind: "authentication", message: "Authentication is unavailable for the session metadata models." }
 				: { kind: "unsupported", message: callUnsupportedModels.size > 0
 					? "Every available session metadata model is unsupported for this account."
 					: "No session metadata model is available in the local model registry." };
