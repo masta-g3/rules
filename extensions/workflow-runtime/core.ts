@@ -112,8 +112,10 @@ export type WorkflowLens = {
 	summary?: string;
 	list?: { label: string; head?: string; items: Array<{ state: LensState; text: string }>; before: number; after: number; progress?: LensCount };
 	// An orchestrator's tickets as stepper nodes, with the pull request as the gate.
-	run?: { label: string; nodes: LensRunNode[] };
+	run?: { label: string; nodes: LensRunNode[]; tickets?: LensRunTicket[]; pr?: { label: string; state?: (typeof ORCHESTRATION_PR_STATES)[number] } };
 };
+// One ticket of a run in call order, so Hub can show time in step, blockers and its table.
+export type LensRunTicket = { id: string; title?: string; state: OrchestrationTicket["state"]; step?: string; since: number; blocker?: string; commit?: string };
 export type LensRunNode = { label: string; state: "done" | "active" | "pending" | "attention"; gate?: true };
 
 // The orchestrator's run as it last published it with set_orchestration; each call replaces it.
@@ -121,6 +123,8 @@ export const ORCHESTRATION_STATES = ["queued", "running", "gated", "parked", "co
 export const MAX_ORCHESTRATION_TICKETS = 24;
 export const MAX_ORCHESTRATION_NOTE = 80;
 export const MAX_ORCHESTRATION_GATES = 99;
+export const MAX_ORCHESTRATION_BLOCKER = 60;
+export const ORCHESTRATION_PR_STATES = ["open", "checks-failed", "merged"] as const;
 const MAX_ORCHESTRATION_TEXT = 120;
 const MAX_ORCHESTRATION_ID = 80;
 export type OrchestrationTicket = {
@@ -132,10 +136,14 @@ export type OrchestrationTicket = {
 	note?: string;
 	commit?: string;
 	gates?: number;
+	// What holds a running ticket back, such as a flaky test; only while it holds.
+	blocker?: string;
+	// When the ticket entered its current state and step; the extension stamps it, never the orchestrator.
+	since: number;
 	// Stable for one parked episode, so a dismissed request cannot hide a later park.
 	requestId?: string;
 };
-export type WorkflowOrchestration = { doing?: string; tickets: OrchestrationTicket[]; pr?: string };
+export type WorkflowOrchestration = { doing?: string; tickets: OrchestrationTicket[]; pr?: string; prState?: (typeof ORCHESTRATION_PR_STATES)[number] };
 
 const LENS_ITEMS = 12;
 
@@ -294,8 +302,9 @@ function boundedField(value: unknown, max: number, name: string): string | undef
 /** Validates one set_orchestration call; an empty ticket list clears the snapshot. */
 export function setOrchestration(
 	previous: WorkflowOrchestration | undefined,
-	input: { doing?: unknown; tickets: readonly Record<string, unknown>[]; pr?: unknown },
+	input: { doing?: unknown; tickets: readonly Record<string, unknown>[]; pr?: unknown; prState?: unknown },
 	requestSeed: string,
+	now = Date.now(),
 ): WorkflowOrchestration | undefined {
 	if (!Array.isArray(input.tickets)) throw new Error("tickets must be a list.");
 	if (input.tickets.length > MAX_ORCHESTRATION_TICKETS) throw new Error(`At most ${MAX_ORCHESTRATION_TICKETS} tickets are accepted; got ${input.tickets.length}.`);
@@ -311,6 +320,7 @@ export function setOrchestration(
 		const state = raw.state as OrchestrationTicket["state"];
 		if (raw.step !== undefined && !WORKFLOW_DEFINITION.some((step) => step.id === raw.step)) throw new Error(`${where} step must be a workflow step id.`);
 		const given = boundedField(raw.note, MAX_ORCHESTRATION_NOTE, `${where} note`);
+		const blocker = boundedField(raw.blocker, MAX_ORCHESTRATION_BLOCKER, `${where} blocker`);
 		if (raw.commit !== undefined && (typeof raw.commit !== "string" || !SHORT_HASH.test(raw.commit))) throw new Error(`${where} commit must be a short hash.`);
 		if (raw.gates !== undefined && (!Number.isInteger(raw.gates) || (raw.gates as number) < 0 || (raw.gates as number) > MAX_ORCHESTRATION_GATES)) throw new Error(`${where} gates must be a whole number from 0 to ${MAX_ORCHESTRATION_GATES}.`);
 		const before = previous?.tickets.find((ticket) => ticket.id === id);
@@ -318,6 +328,8 @@ export function setOrchestration(
 		const requestId = state !== "parked" ? undefined : stillParked && before.requestId ? before.requestId : stableRequestId(`${requestSeed}:${id}`);
 		// A parked episode keeps its question until the ticket leaves parked, even when a later call omits it.
 		const note = given ?? (stillParked ? before.note : undefined);
+		// A ticket keeps its time while its state and step hold, so Hub can show how long it has waited.
+		const since = before && before.state === state && before.step === raw.step && Number.isFinite(before.since) ? before.since : now;
 		return {
 			id,
 			state,
@@ -325,12 +337,17 @@ export function setOrchestration(
 			...(note ? { note } : {}),
 			...(raw.commit !== undefined ? { commit: (raw.commit as string).toLowerCase() } : {}),
 			...(raw.gates !== undefined ? { gates: raw.gates as number } : {}),
+			...(blocker ? { blocker } : {}),
+			since,
 			...(requestId ? { requestId } : {}),
 		};
 	});
 	const doing = boundedField(input.doing, MAX_ORCHESTRATION_TEXT, "doing");
 	const pr = boundedField(input.pr, MAX_ORCHESTRATION_TEXT, "pr");
-	return { ...(doing ? { doing } : {}), tickets, ...(pr ? { pr } : {}) };
+	if (input.prState !== undefined && !(ORCHESTRATION_PR_STATES as readonly unknown[]).includes(input.prState)) throw new Error(`prState must be one of ${ORCHESTRATION_PR_STATES.join(", ")}.`);
+	if (input.prState !== undefined && !pr) throw new Error("prState needs a pr.");
+	const prState = input.prState as WorkflowOrchestration["prState"];
+	return { ...(doing ? { doing } : {}), tickets, ...(pr ? { pr } : {}), ...(prState ? { prState } : {}) };
 }
 
 /** The first parked ticket with a note, as the orchestrator's blocked request. */
@@ -379,6 +396,23 @@ function runNodes(orchestration: WorkflowOrchestration): LensRunNode[] {
 	return [...nodes, { label, state: committed ? "active" : "pending", gate: true }];
 }
 
+function prLabel(pr: string): string {
+	const number = [...pr.matchAll(GITHUB_PULL)][0]?.[1];
+	return number && `#${number}`.length <= STAGE_LABEL ? `#${number}` : boundedText(pr.replace(GITHUB_PULL, "#$1")).slice(0, 24);
+}
+
+function runTickets(orchestration: WorkflowOrchestration): LensRunTicket[] {
+	return orchestration.tickets.map((ticket) => ({
+		id: ticket.id,
+		...(ticket.title ? { title: ticket.title } : {}),
+		state: ticket.state,
+		...(stepShort(ticket.step) ? { step: stepShort(ticket.step) } : {}),
+		since: ticket.since,
+		...(ticket.blocker ? { blocker: ticket.blocker } : {}),
+		...(ticket.commit ? { commit: ticket.commit } : {}),
+	}));
+}
+
 function epicLens(orchestration: WorkflowOrchestration): WorkflowLens {
 	const tickets = orchestration.tickets;
 	const count = (state: OrchestrationTicket["state"]) => tickets.filter((ticket) => ticket.state === state).length;
@@ -403,7 +437,12 @@ function epicLens(orchestration: WorkflowOrchestration): WorkflowLens {
 			before,
 			after: hidden.length - before,
 		},
-		run: { label: "RUN", nodes: runNodes(orchestration) },
+		run: {
+			label: "RUN",
+			nodes: runNodes(orchestration),
+			tickets: runTickets(orchestration),
+			...(orchestration.pr ? { pr: { label: prLabel(orchestration.pr), ...(orchestration.prState ? { state: orchestration.prState } : {}) } } : {}),
+		},
 	};
 }
 

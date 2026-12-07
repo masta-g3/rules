@@ -953,10 +953,10 @@ test("commit and closeout detection reads executables and subcommands, not text"
 
 test("set_orchestration validates bounds and each call replaces the snapshot", () => {
   const ticket = (id, state, extra = {}) => ({ id, state, ...extra });
-  const first = setOrchestration(undefined, { doing: " Running  2 ", tickets: [ticket("A-001", "running", { step: "execute", gates: 1 }), ticket("a-002", "committed", { commit: "A1B2C3D" })] }, "call-1");
-  assert.deepEqual(first, { doing: "Running 2", tickets: [{ id: "a-001", state: "running", step: "execute", gates: 1 }, { id: "a-002", state: "committed", commit: "a1b2c3d" }] });
-  const second = setOrchestration(first, { tickets: [ticket("a-003", "queued")] }, "call-2");
-  assert.deepEqual(second, { tickets: [{ id: "a-003", state: "queued" }] });
+  const first = setOrchestration(undefined, { doing: " Running  2 ", tickets: [ticket("A-001", "running", { step: "execute", gates: 1 }), ticket("a-002", "committed", { commit: "A1B2C3D" })] }, "call-1", 100);
+  assert.deepEqual(first, { doing: "Running 2", tickets: [{ id: "a-001", state: "running", step: "execute", gates: 1, since: 100 }, { id: "a-002", state: "committed", commit: "a1b2c3d", since: 100 }] });
+  const second = setOrchestration(first, { tickets: [ticket("a-003", "queued")] }, "call-2", 200);
+  assert.deepEqual(second, { tickets: [{ id: "a-003", state: "queued", since: 200 }] });
   assert.equal(setOrchestration(second, { tickets: [] }, "call-3"), undefined);
   const many = Array.from({ length: 25 }, (_, index) => ticket(`a-${String(index + 1).padStart(3, "0")}`, "queued"));
   for (const [input, error] of [
@@ -968,8 +968,28 @@ test("set_orchestration validates bounds and each call replaces the snapshot", (
     [{ tickets: [ticket("a-001", "committed", { commit: "main" })] }, /short hash/],
     [{ tickets: [ticket("a-001", "running", { gates: -1 })] }, /gates must be/],
     [{ tickets: [ticket("a-001", "queued"), ticket("A-001", "queued")] }, /repeats/],
+    [{ tickets: [ticket("a-001", "running", { blocker: "x".repeat(61) })] }, /blocker must be 1–60/],
+    [{ tickets: [ticket("a-001", "queued")], pr: "#1", prState: "closed" }, /prState must be/],
+    [{ tickets: [ticket("a-001", "queued")], prState: "open" }, /prState needs a pr/],
   ]) assert.throws(() => setOrchestration(first, input, "bad"), error);
   assert.equal(setOrchestration(undefined, { tickets: many.slice(0, 24) }, "max").tickets.length, 24);
+});
+
+test("set_orchestration keeps each ticket's since while its state and step hold", () => {
+  const call = (previous, tickets, now) => setOrchestration(previous, { tickets, pr: "https://github.com/o/r/pull/37", prState: "open" }, "seed", now);
+  const first = call(undefined, [{ id: "a-001", state: "running", step: "execute" }, { id: "a-002", state: "queued" }], 1000);
+  const same = call(first, [{ id: "a-001", state: "running", step: "execute", blocker: "Flaky test" }, { id: "a-002", state: "queued" }], 2000);
+  assert.deepEqual(same.tickets.map((ticket) => ticket.since), [1000, 1000]);
+  assert.equal(same.tickets[0].blocker, "Flaky test");
+  const moved = call(same, [{ id: "a-001", state: "running", step: "review" }, { id: "a-002", state: "running", step: "execute" }], 3000);
+  assert.deepEqual(moved.tickets.map((ticket) => ticket.since), [3000, 3000]);
+  assert.equal(moved.tickets[0].blocker, undefined);
+  const run = withWorkflowDefinition({ orchestration: moved }).lens.run;
+  assert.deepEqual(run.tickets, [
+    { id: "a-001", state: "running", step: "RV", since: 3000 },
+    { id: "a-002", state: "running", step: "EX", since: 3000 },
+  ]);
+  assert.deepEqual(run.pr, { label: "#37", state: "open" });
 });
 
 test("an epic orchestration lens counts commits and windows 24 tickets to 12 open-first items", () => {
@@ -1010,10 +1030,15 @@ test("an epic orchestration lens publishes one run node per ticket with the pull
     { id: "web-parity-005", state: "parked" }, { id: "web-parity-006", state: "queued" },
   ];
   const lens = lensOf(six, "https://github.com/masta-g3/homepage/pull/41");
-  assert.deepEqual(lens.run, { label: "RUN", nodes: [
+  assert.deepEqual(lens.run.nodes, [
     { label: "001", state: "done" }, { label: "002", state: "done" }, { label: "003 EX", state: "active" }, { label: "004 RV", state: "active" },
     { label: "005", state: "attention" }, { label: "006", state: "pending" }, { label: "PR #41", state: "pending", gate: true },
-  ] });
+  ]);
+  assert.deepEqual(lens.run.tickets.map(({ id, state, step, commit }) => [id, state, step, commit]), [
+    ["web-parity-001", "committed", undefined, "9f3e21a"], ["web-parity-002", "committed", undefined, undefined], ["web-parity-003", "running", "EX", undefined],
+    ["web-parity-004", "gated", "RV", undefined], ["web-parity-005", "parked", undefined, undefined], ["web-parity-006", "queued", undefined, undefined],
+  ]);
+  assert.deepEqual(lens.run.pr, { label: "#41" });
   assert.equal(lens.stages, undefined);
   assert.deepEqual(lens.progress, { completed: 2, total: 6, unit: "committed" });
   assert.equal(lens.summary, "2 running · 1 parked · 1 queued");
