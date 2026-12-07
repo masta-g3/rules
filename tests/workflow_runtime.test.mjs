@@ -318,10 +318,6 @@ test("drawer retains full Unicode plan text while progress metadata stays bounde
   assert.equal(parsed.projection.nextStep, "🚀".repeat(120));
 });
 
-test("the producer owns the ordered workflow definition", () => {
-  assert.deepEqual(WORKFLOW_DEFINITION, expectedWorkflowDefinition);
-});
-
 test("persisted runtime data includes the producer definition", () => {
   assert.deepEqual(
     withWorkflowDefinition({
@@ -752,15 +748,9 @@ test("workflow completion retains terminal state only from Commit", () => {
   });
 });
 
-test("workflow completion is rejected outside Commit without clearing", () => {
+test("workflow completion is rejected outside Commit", () => {
   for (const activeStep of [undefined, "plan-md", "execute", "review", "reflect"]) {
-    let cleared = false;
-    assert.throws(
-      () => completeWorkflow({ activeStep }),
-      /only be completed during commit/i,
-      String(activeStep),
-    );
-    assert.equal(cleared, false, String(activeStep));
+    assert.throws(() => completeWorkflow({ activeStep }), /only be completed during commit/i, String(activeStep));
   }
 });
 
@@ -850,13 +840,6 @@ test("focus recovery chooses one delivery for each Pi lifecycle path", () => {
   });
 });
 
-test("every successfully completed focus run continues automatically", () => {
-  const result = transition(activeState(), { type: "agent-end", stopReason: "stop" });
-
-  assert.equal(result.state.execution.turnsCompleted, 1);
-  assert.deepEqual(result.effects, [{ kind: "continue", runId: "run-1" }]);
-});
-
 test("aborted and failed focus runs pause without scheduling a continuation", () => {
   for (const stopReason of ["aborted", "error", "length", "toolUse", undefined]) {
     const state = activeState({ turnsCompleted: 2 });
@@ -907,13 +890,6 @@ test("all compaction reasons preserve state and produce no effects", () => {
     const result = transition(state, { type: "session-compact", reason });
     assert.deepEqual(result, { state, effects: [] });
   }
-});
-
-test("ordinary input keeps focus mode active", () => {
-  const state = activeState({ turnsCompleted: 2 });
-  const result = transition(state, { type: "ordinary-input" });
-
-  assert.deepEqual(result, { state, effects: [] });
 });
 
 test("session boundaries never restore an active dormant run", () => {

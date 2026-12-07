@@ -49,14 +49,11 @@ class SyncPromptsTest(unittest.TestCase):
             cursor = (root / ".cursor/agents/code-critic.md").read_text()
             pi = (root / ".pi/agent/agents/code-critic.md").read_text()
             for text in (claude, cursor):
-                self.assertNotIn("openai-codex/gpt-6.2-sol", text)
-                self.assertNotIn("thinking: high", text)
-                self.assertNotIn("tools: read, grep, find, bash", text)
+                for field in ("model:", "thinking:", "tools: read"):
+                    self.assertNotIn(field, text)
             self.assertIn("tools: Read, Grep, Glob, Bash", claude)
             self.assertIn("readonly: true", cursor)
-            self.assertIn("openai-codex/gpt-6.2-sol", pi)
-            self.assertIn("thinking: high", pi)
-            self.assertIn("tools: read, grep, find, bash", pi)
+            self.assertEqual(pi, (REPO_ROOT / "agents/code-critic.md").read_text())
 
     def test_pi_only_workflow_tools_stay_in_pi_agents(self) -> None:
         with tempfile.TemporaryDirectory() as home:
