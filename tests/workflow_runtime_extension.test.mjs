@@ -1550,6 +1550,26 @@ test("a reset isolates unsupported-model state from an older in-flight call", as
   assert.deepEqual(attempted, ["gpt-6-luna"]);
 });
 
+test("metadata calls go through the model registry so extension providers resolve", async () => {
+  const haiku = { provider: "claude-code", id: "claude-haiku-5-5", api: "claude-code-stream-json" };
+  const routed = [];
+  const call = createSessionModelCall();
+  const result = await call({
+    modelRegistry: {
+      find(provider, id) { return provider === haiku.provider && id === haiku.id ? haiku : undefined; },
+      async getApiKeyAndHeaders() { return { ok: true, apiKey: "test-key" }; },
+      async complete(model) {
+        routed.push(model.id);
+        return { stopReason: "stop", content: [{ type: "text", text: "Registry Route" }] };
+      },
+    },
+  }, "prompt", "input", 64);
+
+  assert.equal(result.outcome, "success");
+  assert.equal(result.text, "Registry Route");
+  assert.deepEqual(routed, ["claude-haiku-5-5"]);
+});
+
 test("metadata model resolution distinguishes missing authentication", async () => {
   const candidates = new Map([
     ["claude-haiku-5-5", { provider: "claude-code", id: "claude-haiku-5-5" }],

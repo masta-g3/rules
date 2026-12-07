@@ -1,5 +1,4 @@
-import type { Api, Model } from "@earendil-works/pi-ai";
-import { complete, type UserMessage } from "@earendil-works/pi-ai/compat";
+import type { Api, Model, UserMessage } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 const SESSION_MODELS = [
@@ -32,7 +31,7 @@ export type SessionModelCall = ((
 	maxTokens: 64 | 128,
 ) => Promise<MetadataCallResult>) & { reset?: () => void };
 
-type CompleteCall = typeof complete;
+type CompleteCall = ExtensionContext["modelRegistry"]["complete"];
 type SessionModelDependencies = { complete?: CompleteCall; now?: () => number };
 
 type ModelResolution = {
@@ -83,7 +82,6 @@ export function classifyMetadataError(error: unknown): MetadataFailure {
 }
 
 export function createSessionModelCall(dependencies: SessionModelDependencies = {}): SessionModelCall {
-	const completeCall = dependencies.complete ?? complete;
 	const now = dependencies.now ?? Date.now;
 	let unsupportedModels = new Set<string>();
 
@@ -121,6 +119,8 @@ export function createSessionModelCall(dependencies: SessionModelDependencies = 
 
 		const message: UserMessage = { role: "user", content: [{ type: "text", text }], timestamp: Date.now() };
 		const attempts: MetadataAttempt[] = [];
+		// The registry also routes providers registered by extensions, such as claude-code.
+		const completeCall: CompleteCall = dependencies.complete ?? ((model, context, options) => ctx.modelRegistry.complete(model, context, options));
 		for (const auth of resolution.models) {
 			const attemptStarted = now();
 			try {
