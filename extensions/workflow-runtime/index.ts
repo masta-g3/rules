@@ -1318,7 +1318,7 @@ export default function workflowRuntime(
 				const answered = state.stepFacts?.questions?.answered ?? 0;
 				const waiting = text && requestId ? { count: questions!.length, text, requestId } : undefined;
 				// A question during critic review keeps the critic stage; earlier questions publish clarification.
-				const critic = WORKFLOW_ACTIVITIES["plan-md"].some((item) => item.stage === "critic" && item.id === state.activity?.id);
+				const critic = WORKFLOW_ACTIVITIES["plan-md"].some((item) => item.stage === "vet" && item.id === state.activity?.id);
 				const base = critic ? state : setWorkflowActivity(state, "clarifying-requirements");
 				state = setState(pi, ctx, { ...base, stepFacts: { ...state.stepFacts, questions: { answered, ...(waiting ? { waiting } : {}) } } });
 			}

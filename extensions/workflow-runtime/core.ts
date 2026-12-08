@@ -71,26 +71,26 @@ export const WORKFLOW_ACTIVITIES = {
 	"plan-md": [
 		{ id: "inspecting-code", label: "Inspecting code", stage: "inspect" },
 		{ id: "clarifying-requirements", label: "Clarifying scope", stage: "scope" },
-		{ id: "writing-plan", label: "Writing plan", stage: "write" },
-		{ id: "reviewing-plan", label: "Reviewing plan", stage: "critic", review: true },
-		{ id: "updating-plan", label: "Updating plan", stage: "critic" },
+		{ id: "writing-plan", label: "Writing plan", stage: "draft" },
+		{ id: "reviewing-plan", label: "Reviewing plan", stage: "vet", review: true },
+		{ id: "updating-plan", label: "Updating plan", stage: "vet" },
 		{ id: "plan-ready", label: "Plan ready", stage: "confirm", gate: true, terminal: true },
 	],
 	execute: [],
 	review: [
-		{ id: "reviewing-implementation", label: "Reviewing changes", stage: "review", review: true },
+		{ id: "reviewing-implementation", label: "Reviewing changes", stage: "audit", review: true },
 		{ id: "fixing-review-findings", label: "Fixing findings", stage: "fix" },
 		{ id: "checking-acceptance", label: "Checking acceptance", stage: "accept", gate: true },
 		{ id: "review-complete", label: "Review complete", terminal: true },
 	],
 	reflect: [
-		{ id: "reviewing-guidance", label: "Reviewing guidance", stage: "review", review: true },
+		{ id: "reviewing-guidance", label: "Reviewing guidance", stage: "scan", review: true },
 		{ id: "updating-guidance", label: "Updating guidance", stage: "update" },
 		{ id: "reflection-complete", label: "Reflection complete", terminal: true },
 	],
 	commit: [
 		{ id: "archiving-plan", label: "Archiving plan", stage: "archive" },
-		{ id: "committing-changes", label: "Committing changes", stage: "commit" },
+		{ id: "committing-changes", label: "Committing changes", stage: "record" },
 		{ id: "pushing-changes", label: "Pushing changes", stage: "push" },
 	],
 } as const;
@@ -155,16 +155,14 @@ type LensItem = LensList["items"][number];
 function planList(state: WorkflowState): LensList | undefined {
 	const plan = state.plan;
 	const questions = state.stepFacts?.questions;
-	const passes = state.activityPasses?.["reviewing-plan"] ?? 0;
 	const items: LensItem[] = [];
 	if (plan?.written) items.push({ state: "done", text: "plan written" });
 	if (questions?.answered) items.push({ state: "done", text: `${questions.answered} answered` });
 	if (questions?.waiting) items.push({ state: "attention", text: boundedText(`${questions.waiting.count} waiting: ${questions.waiting.text}`) });
-	if (passes) items.push({ state: state.activity?.id === "reviewing-plan" ? "active" : "done", text: `critic pass ${passes}` });
 	if (!items.length) return undefined;
 	const head = plan
 		? [plan.phase ? plural(plan.phase.count, "phase") : "", plural(plan.tasks.total, "task"), plan.criteria ? `${plan.criteria.total} ${plan.criteria.total === 1 ? "criterion" : "criteria"}` : ""].filter(Boolean).join(" · ")
-		: [questions?.answered ? `${questions.answered} answered` : "", questions?.waiting ? `${questions.waiting.count} waiting` : "", passes ? `${passes} critic ${passes === 1 ? "pass" : "passes"}` : ""].filter(Boolean).join(" · ");
+		: [questions?.answered ? `${questions.answered} answered` : "", questions?.waiting ? `${questions.waiting.count} waiting` : ""].filter(Boolean).join(" · ");
 	return { label: "DRAFT", ...(head ? { head } : {}), items, before: 0, after: 0 };
 }
 
@@ -214,7 +212,6 @@ const STAGE_LABEL = 24;
 const MAX_PHASE_STAGES = 31;
 type PlanCriteria = NonNullable<WorkflowPlanDisplay["criteria"]>;
 const criteriaCount = (criteria: PlanCriteria): LensCount => ({ completed: criteria.checked, total: criteria.total });
-const acceptGate = (criteria: PlanCriteria, state: LensStage["state"]): LensStage => ({ label: "accept", state, progress: criteriaCount(criteria), gate: true });
 
 function taskItems(tasks: ReadonlyArray<{ done: boolean; text: string }>): LensItem[] {
 	const open = tasks.findIndex((task) => !task.done);
@@ -225,13 +222,10 @@ function acceptList(criteria: PlanCriteria): LensList {
 	return { label: "ACCEPT", items: taskItems(criteria.items), before: criteria.before, after: criteria.after, progress: criteriaCount(criteria) };
 }
 
+// Execute ends at its last task; Review owns the acceptance check, so each gate shows once.
 function executeLens(state: WorkflowState): WorkflowLens {
 	const plan = state.plan;
-	const criteria = plan?.criteria;
 	const tasksDone = !!plan && plan.tasks.completed === plan.tasks.total;
-	const met = !!criteria && criteria.checked === criteria.total;
-	// With every task done the step sits on its gate until each criterion is checked.
-	const gate = criteria && tasksDone ? criteria : undefined;
 	const phases = plan?.phases?.length && plan.phases.length <= MAX_PHASE_STAGES ? plan.phases : undefined;
 	const stages: LensStage[] = phases
 		? phases.map((phase, index) => ({
@@ -240,14 +234,11 @@ function executeLens(state: WorkflowState): WorkflowLens {
 			progress: { completed: phase.completed, total: phase.total },
 		}))
 		: plan?.tasks.total ? [{ label: "tasks", state: tasksDone ? "done" as const : "active" as const, progress: plan.tasks }] : [];
-	if (criteria) stages.push(acceptGate(criteria, met ? "done" : gate ? "active" : "pending"));
 	const window = plan?.current;
-	const list: LensList | undefined = gate ? acceptList(gate)
-		: window?.tasks.length ? { label: "TASKS", items: taskItems(window.tasks), before: window.before, after: window.after, progress: { completed: window.completed, total: window.before + window.tasks.length + window.after } }
+	const list: LensList | undefined = window?.tasks.length
+		? { label: "TASKS", items: taskItems(window.tasks), before: window.before, after: window.after, progress: { completed: window.completed, total: window.before + window.tasks.length + window.after } }
 		: undefined;
-	const doing = gate ? gate.items.find((item) => !item.done)?.text ?? (met ? "Acceptance criteria met" : "Checking acceptance")
-		: plan?.tasks.total && tasksDone ? "Implementation complete"
-		: plan?.nextStep ?? "Implementing";
+	const doing = plan?.tasks.total && tasksDone ? "Implementation complete" : plan?.nextStep ?? "Implementing";
 	return {
 		doing,
 		...(stages.length ? { stages } : {}),

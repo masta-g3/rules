@@ -366,7 +366,8 @@ test("execute publishes the plan's phases as nodes and the active phase's tasks"
 
   const phases = (count, done) => Array.from({ length: count }, (_, index) => `### Phase ${index + 1}: P${index + 1}\n- [${index < done ? "x" : " "}] T${index}`).join("\n");
   const most = withWorkflowDefinition({ activeStep: "execute", plan: parseWorkflowPlan(`${phases(31, 15)}\n## Acceptance Criteria\n- [ ] Works`).projection }).lens.stages;
-  assert.deepEqual([most.length, most[15].label, most[15].state, most.at(-1).gate], [32, "P16", "active", true]);
+  // Execute has no acceptance gate: Review owns it.
+  assert.deepEqual([most.length, most[15].label, most[15].state, most.some((stage) => stage.gate)], [31, "P16", "active", false]);
   // Past the stage limit, and without phase headings, one node carries the whole count.
   const tooMany = withWorkflowDefinition({ activeStep: "execute", plan: parseWorkflowPlan(phases(32, 15)).projection }).lens;
   assert.deepEqual(tooMany.stages, [{ label: "tasks", state: "active", progress: { completed: 15, total: 32 } }]);
@@ -377,7 +378,6 @@ test("execute publishes the plan's phases as nodes and the active phase's tasks"
   const flat = withWorkflowDefinition({ activeStep: "execute", plan: parseWorkflowPlan("- [x] One\n- [ ] Two\n## Acceptance Criteria\n- [ ] Works").projection }).lens;
   assert.deepEqual(flat.stages, [
     { label: "tasks", state: "active", progress: { completed: 1, total: 2 } },
-    { label: "accept", state: "pending", progress: { completed: 0, total: 1 }, gate: true },
   ]);
   assert.deepEqual(flat.list.items.map((item) => item.text), ["One", "Two"]);
 
@@ -398,30 +398,17 @@ test("no published entry carries the plan", () => {
   assert.deepEqual(withWorkflowDefinition({ activeStep: "execute", plan: projection }).lens.progress, { completed: 1, total: 2, unit: "tasks" });
 });
 
-test("execute sits on the acceptance gate until every criterion is checked", () => {
-  const plan = (task, first, second) => parseWorkflowPlan(`## Phase 1: Build\n- [${task}] Write contract\n## Acceptance Criteria\n- [${first}] Rows fit\n- [${second}] Gate shows`).projection;
+test("execute ends at its last task and leaves the acceptance check to review", () => {
+  const plan = (task, first) => parseWorkflowPlan(`## Phase 1: Build\n- [${task}] Write contract\n## Acceptance Criteria\n- [${first}] Rows fit`).projection;
   const lens = (...marks) => withWorkflowDefinition({ activeStep: "execute", plan: plan(...marks) }).lens;
-  const gate = (state, completed) => ({ label: "accept", state, progress: { completed, total: 2 }, gate: true });
-
-  const working = lens(" ", " ", " ");
-  assert.deepEqual(working.stages, [{ label: "Build", state: "active", progress: { completed: 0, total: 1 } }, gate("pending", 0)]);
+  const working = lens(" ", " ");
+  assert.deepEqual(working.stages, [{ label: "Build", state: "active", progress: { completed: 0, total: 1 } }]);
   assert.equal(working.list.label, "TASKS");
-
-  const checking = lens("x", "x", " ");
-  assert.equal(checking.doing, "Gate shows");
-  assert.deepEqual(checking.stages, [{ label: "Build", state: "done", progress: { completed: 1, total: 1 } }, gate("active", 1)]);
-  assert.deepEqual(checking.progress, { completed: 1, total: 1, unit: "tasks" });
-  assert.deepEqual(checking.list, {
-    label: "ACCEPT", items: [{ state: "done", text: "Rows fit" }, { state: "active", text: "Gate shows" }], before: 0, after: 0, progress: { completed: 1, total: 2 },
-  });
-
-  const met = lens("x", "x", "x");
-  assert.equal(met.doing, "Acceptance criteria met");
-  assert.deepEqual(met.stages.at(-1), gate("done", 2));
-  // Without criteria a finished plan has no gate to wait at.
-  const plain = withWorkflowDefinition({ activeStep: "execute", plan: parseWorkflowPlan("## Phase 1: Build\n- [x] Write contract").projection }).lens;
-  assert.equal(plain.doing, "Implementation complete");
-  assert.deepEqual(plain.stages, [{ label: "Build", state: "done", progress: { completed: 1, total: 1 } }]);
+  // Every task done ends the step, whatever the criteria say.
+  const done = lens("x", " ");
+  assert.equal(done.doing, "Implementation complete");
+  assert.deepEqual(done.stages, [{ label: "Build", state: "done", progress: { completed: 1, total: 1 } }]);
+  assert.notEqual(done.list?.label, "ACCEPT");
 });
 
 test("plan lens exists without checkboxes and carries no criteria meter", async () => {
@@ -440,7 +427,8 @@ test("plan lens exists without checkboxes and carries no criteria meter", async 
     const lens = withWorkflowDefinition(state).lens;
     assert.equal(lens.progress, undefined);
     assert.deepEqual(lens.list, { label: "DRAFT", head: "0 tasks · 2 criteria", items: [{ state: "done", text: "plan written" }], before: 0, after: 0 });
-    assert.equal(withWorkflowDefinition(setWorkflowActivity(state, "reviewing-plan")).lens.doing, "critic pass 1");
+    // The pass shows once, on the stepper; DOING names the activity.
+    assert.equal(withWorkflowDefinition(setWorkflowActivity(state, "reviewing-plan")).lens.doing, "Reviewing plan");
     assert.equal("plan" in withWorkflowDefinition(state), false);
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
@@ -456,11 +444,11 @@ test("settlement meters do not invent a denominator for missing or empty items",
 test("other steps publish a lens from activity stages and review passes", () => {
   const stageLabels = Object.fromEntries(Object.entries(WORKFLOW_ACTIVITIES).map(([step, items]) => [step, items.map((item) => item.stage)]));
   assert.deepEqual(stageLabels, {
-    "plan-md": ["inspect", "scope", "write", "critic", "critic", "confirm"], execute: [],
-    review: ["review", "fix", "accept", undefined], reflect: ["review", "update", undefined], commit: ["archive", "commit", "push"],
+    "plan-md": ["inspect", "scope", "draft", "vet", "vet", "confirm"], execute: [],
+    review: ["audit", "fix", "accept", undefined], reflect: ["scan", "update", undefined], commit: ["archive", "record", "push"],
   });
   // Plan ends in the user's confirmation, a gate without a count.
-  const planStages = (states) => ["inspect", "scope", "write", "critic", "confirm"].map((label, index) => ({ label, state: states[index], ...(label === "confirm" ? { gate: true } : {}) }));
+  const planStages = (states) => ["inspect", "scope", "draft", "vet", "confirm"].map((label, index) => ({ label, state: states[index], ...(label === "confirm" ? { gate: true } : {}) }));
   let plan = startWorkflowStep({}, "plan-md");
   assert.deepEqual(withWorkflowDefinition(plan).lens, { doing: "Inspecting code", stages: planStages(["active", "pending", "pending", "pending", "pending"]) });
   plan = setWorkflowActivity(plan, "writing-plan");
@@ -477,14 +465,14 @@ test("other steps publish a lens from activity stages and review passes", () => 
   review = setWorkflowActivity(review, "fixing-review-findings");
   assert.deepEqual(withWorkflowDefinition(review).lens, {
     doing: "Fixing findings",
-    stages: [{ label: "review", state: "done" }, { label: "fix", state: "active" }],
+    stages: [{ label: "audit", state: "done" }, { label: "fix", state: "active" }],
     pass: 2,
   });
 
   assert.equal(withWorkflowDefinition({}).lens, undefined);
   // A finished step leaves DOING empty, so the card shows the agent's own DONE note.
   assert.deepEqual(withWorkflowDefinition(completeWorkflow(startWorkflowStep({}, "commit"))).lens, {
-    stages: [{ label: "archive", state: "done" }, { label: "commit", state: "done" }],
+    stages: [{ label: "archive", state: "done" }, { label: "record", state: "done" }],
   });
 });
 
@@ -513,7 +501,7 @@ test("parseWorkflowPlan keeps acceptance criteria apart from tasks", () => {
   assert.equal("plan" in withWorkflowDefinition({ activeStep: "plan-md", plan: parseWorkflowPlan(text).projection }), false);
 });
 
-test("plan-md lens lists plan facts, answered and waiting questions, and the critic pass", () => {
+test("plan-md lens lists plan facts and questions, leaving the critic pass to the stepper", () => {
   let plan = startWorkflowStep({}, "plan-md");
   assert.equal(withWorkflowDefinition(plan).lens.list, undefined);
   plan = { ...setWorkflowActivity(plan, "clarifying-requirements"), stepFacts: { questions: { answered: 4, waiting: { count: 1, text: "Keep the button?", requestId: "r" } } } };
@@ -527,9 +515,11 @@ test("plan-md lens lists plan facts, answered and waiting questions, and the cri
   });
   assert.deepEqual(withWorkflowDefinition({ ...plan, stepFacts: undefined }).lens.list.items, [{ state: "done", text: "plan written" }]);
   plan = setWorkflowActivity(plan, "reviewing-plan");
-  assert.deepEqual(withWorkflowDefinition(plan).lens.list.items.at(-1), { state: "active", text: "critic pass 1" });
+  assert.deepEqual(withWorkflowDefinition(plan).lens.list.items.at(-1), { state: "done", text: "4 answered" });
   plan = setWorkflowActivity(setWorkflowActivity(plan, "reviewing-plan"), "updating-plan");
-  assert.deepEqual(withWorkflowDefinition(plan).lens.list.items.at(-1), { state: "done", text: "critic pass 2" });
+  const second = withWorkflowDefinition(plan).lens;
+  assert.equal(second.pass, 2);
+  assert.ok(!second.list.items.some((item) => item.text.includes("critic")));
 
   assert.equal(startWorkflowStep(plan, "execute").stepFacts, undefined);
   assert.equal(unlinkWorkflowTicketState({ ...plan, ticketId: "x-001" }).stepFacts, undefined);
@@ -544,21 +534,21 @@ test("commit lens lists closeout and commits, shows push once reached, and stays
   } };
   assert.deepEqual(withWorkflowDefinition(commit).lens, {
     doing: "Committing changes",
-    stages: [{ label: "archive", state: "done" }, { label: "commit", state: "active" }],
+    stages: [{ label: "archive", state: "done" }, { label: "record", state: "active" }],
     list: { label: "CLOSE", head: "2 commits", items: [
       { state: "done", text: "Plan archived" }, { state: "done", text: "Ticket x-001 done" },
       { state: "done", text: "pi-agent-hub 3f9c2e1 Add step lens contract" }, { state: "done", text: "rules a1b2c3d Publish the workflow lens" },
     ], before: 0, after: 0 },
   });
   const done = withWorkflowDefinition(completeWorkflow(commit)).lens;
-  assert.deepEqual(done.stages, [{ label: "archive", state: "done" }, { label: "commit", state: "done" }]);
+  assert.deepEqual(done.stages, [{ label: "archive", state: "done" }, { label: "record", state: "done" }]);
   assert.equal(done.list.items.length, 4);
 
   const pushed = setWorkflowActivity(commit, "pushing-changes");
   assert.equal(pushed.stepFacts.pushed, true);
   assert.deepEqual(withWorkflowDefinition(pushed).lens.stages.map((stage) => stage.state), ["done", "done", "active"]);
   const finished = withWorkflowDefinition(completeWorkflow(pushed)).lens;
-  assert.deepEqual(finished.stages, [{ label: "archive", state: "done" }, { label: "commit", state: "done" }, { label: "push", state: "done" }]);
+  assert.deepEqual(finished.stages, [{ label: "archive", state: "done" }, { label: "record", state: "done" }, { label: "push", state: "done" }]);
   assert.deepEqual(finished.list.items.at(-1), { state: "done", text: "push" });
 
   const many = { ...commit, stepFacts: { closeout: { archived: true }, commits: Array.from({ length: 14 }, (_, index) => ({ repo: `r${index}`, hash: "abc1234", subject: `S${index}` })) } };
@@ -578,7 +568,7 @@ test("review and reflect lenses list agent-reported items and keep the final lis
   review = setWorkflowActivity(review, "fixing-review-findings", findings);
   assert.deepEqual(withWorkflowDefinition(review).lens, {
     doing: "Parser stall on long backtick runs",
-    stages: [{ label: "review", state: "done" }, { label: "fix", state: "active", progress: { completed: 3, total: 5 } }],
+    stages: [{ label: "audit", state: "done" }, { label: "fix", state: "active", progress: { completed: 3, total: 5 } }],
     pass: 2,
     list: { label: "FOUND", head: "1 deferred", progress: { completed: 3, total: 5 }, items: [
       { state: "done", text: "Retry after unknown delivery showed twice" }, { state: "done", text: "Lost history cursor on empty session" },
@@ -594,7 +584,7 @@ test("review and reflect lenses list agent-reported items and keep the final lis
   const complete = setWorkflowActivity(settled, "review-complete");
   const final = withWorkflowDefinition(complete);
   assert.equal(withWorkflowDefinition(setWorkflowActivity(review, "review-complete")).lens.doing, undefined);
-  assert.deepEqual(final.lens, { stages: [{ label: "review", state: "done" }, { label: "fix", state: "done", progress: { completed: 4, total: 5 } }], pass: 2, list: withWorkflowDefinition(settled).lens.list });
+  assert.deepEqual(final.lens, { stages: [{ label: "audit", state: "done" }, { label: "fix", state: "done", progress: { completed: 4, total: 5 } }], pass: 2, list: withWorkflowDefinition(settled).lens.list });
   assert.deepEqual(final.lens.list.progress, { completed: 4, total: 5 });
   const { steps: _steps, lens: _lens, activeMode: _mode, ...reloaded } = JSON.parse(JSON.stringify(final));
   assert.deepEqual(withWorkflowDefinition(reloaded).lens, final.lens);
@@ -611,7 +601,7 @@ test("review and reflect lenses list agent-reported items and keep the final lis
   const cands = withWorkflowDefinition(reflect).lens;
   assert.equal(cands.doing, "STRUCTURE.md: Markdown safety rule");
   assert.equal(cands.progress, undefined);
-  assert.deepEqual(cands.stages, [{ label: "review", state: "done" }, { label: "update", state: "active", progress: { completed: 2, total: 4 } }]);
+  assert.deepEqual(cands.stages, [{ label: "scan", state: "done" }, { label: "update", state: "active", progress: { completed: 2, total: 4 } }]);
   assert.deepEqual([cands.list.label, cands.list.head, cands.list.progress, cands.list.items.map((item) => item.state)], ["CANDS", "1 needs you · 1 no action", { completed: 2, total: 4 }, ["done", "active", "attention", "skipped"]]);
   reflect = setWorkflowActivity(reflect, "reflection-complete", [{ text: "STRUCTURE.md: transcript source", state: "done" }]);
   assert.deepEqual(withWorkflowDefinition(reflect).lens.list.items, [{ state: "done", text: "STRUCTURE.md: transcript source" }]);
@@ -631,7 +621,7 @@ test("review checks the acceptance criteria again as its gate, only for a plan t
   const gate = (state, completed) => ({ label: "accept", state, progress: { completed, total: 2 }, gate: true });
   const findings = [{ text: "Stale cursor", state: "done" }];
   let review = setWorkflowActivity({ ...startWorkflowStep({ ticketId: "x-001" }, "review"), plan: criteria("x", "x") }, "fixing-review-findings", findings);
-  assert.deepEqual(withWorkflowDefinition(review).lens.stages, [{ label: "review", state: "done" }, { label: "fix", state: "active", progress: { completed: 1, total: 1 } }, gate("pending", 2)]);
+  assert.deepEqual(withWorkflowDefinition(review).lens.stages, [{ label: "audit", state: "done" }, { label: "fix", state: "active", progress: { completed: 1, total: 1 } }, gate("pending", 2)]);
   assert.equal(withWorkflowDefinition(review).lens.list.label, "FOUND");
 
   // A fix broke a criterion: the gate is active and the card lists the criteria.
@@ -645,19 +635,19 @@ test("review checks the acceptance criteria again as its gate, only for a plan t
 
   // The finished step keeps its findings and the checked gate.
   const complete = withWorkflowDefinition({ ...setWorkflowActivity(review, "review-complete"), plan: criteria("x", "x") }).lens;
-  assert.deepEqual(complete.stages, [{ label: "review", state: "done" }, { label: "fix", state: "done", progress: { completed: 1, total: 1 } }, gate("done", 2)]);
+  assert.deepEqual(complete.stages, [{ label: "audit", state: "done" }, { label: "fix", state: "done", progress: { completed: 1, total: 1 } }, gate("done", 2)]);
   assert.equal(complete.list.label, "FOUND");
   // Without findings the finished step still shows the gate, with the criteria as its list.
   const clean = withWorkflowDefinition(setWorkflowActivity({ ...startWorkflowStep({}, "review"), plan: criteria("x", "x") }, "review-complete")).lens;
-  assert.deepEqual(clean.stages, [{ label: "review", state: "done" }, { label: "fix", state: "done" }, gate("done", 2)]);
+  assert.deepEqual(clean.stages, [{ label: "audit", state: "done" }, { label: "fix", state: "done" }, gate("done", 2)]);
   assert.equal(clean.list.label, "ACCEPT");
 
   // No criteria, no gate; other steps reject the activity.
   const plain = withWorkflowDefinition(setWorkflowActivity(startWorkflowStep({}, "review"), "fixing-review-findings", findings)).lens;
-  assert.deepEqual(plain.stages.map((stage) => stage.label), ["review", "fix"]);
+  assert.deepEqual(plain.stages.map((stage) => stage.label), ["audit", "fix"]);
   // An acceptance check without criteria invents no gate: it holds at the last stage.
   const stale = withWorkflowDefinition(setWorkflowActivity(startWorkflowStep({}, "review"), "checking-acceptance")).lens;
-  assert.deepEqual(stale, { stages: [{ label: "review", state: "done" }, { label: "fix", state: "active" }] });
+  assert.deepEqual(stale, { stages: [{ label: "audit", state: "done" }, { label: "fix", state: "active" }] });
   // An open finding still says what the agent does.
   assert.equal(withWorkflowDefinition(setWorkflowActivity(setWorkflowActivity(startWorkflowStep({}, "review"), "fixing-review-findings", [{ text: "Stale cursor", state: "active" }]), "checking-acceptance")).lens.doing, "Stale cursor");
   assert.throws(() => setWorkflowActivity(startWorkflowStep({}, "reflect"), "checking-acceptance"), /does not belong/);
