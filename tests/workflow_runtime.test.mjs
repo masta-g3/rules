@@ -781,6 +781,44 @@ test("activates focus without selecting a workflow step", () => {
   });
 });
 
+test("focus keeps the same ticket's step run and drops another ticket's", () => {
+  const stepRun = {
+    worktreeRecord: "/tmp/focus-001/worktree.json",
+    plan: { path: "agent-work/plans/focus-001.md", nodes: [] },
+    activity: { id: "inspecting-code", label: "Inspecting code" },
+    activityPasses: { "inspecting-code": 1 },
+    stepFacts: { reviewPasses: 1 },
+    stepItems: [{ text: "Item", state: "open" }],
+    currentStepComplete: false,
+  };
+  const previous = {
+    activeStep: "execute",
+    ticketId: "focus-001",
+    ...stepRun,
+    orchestration: { mode: "orchestrator" },
+    source: "tool",
+    updatedAt: 1784772000000,
+  };
+  const execution = { mode: "focus", scope: "execute", runId: "run-1", turnsCompleted: 0 };
+
+  const same = transition(previous, { type: "activate-focus", scope: "execute", runId: "run-1" });
+  assert.deepEqual(same.state, {
+    activeStep: "execute",
+    ticketId: "focus-001",
+    ...stepRun,
+    orchestration: { mode: "orchestrator" },
+    execution,
+  });
+
+  const other = transition(previous, { type: "activate-focus", scope: "execute", ticketId: "other-001", runId: "run-1" });
+  assert.deepEqual(other.state, {
+    activeStep: "execute",
+    ticketId: "other-001",
+    orchestration: { mode: "orchestrator" },
+    execution,
+  });
+});
+
 test("focus reminders follow the active scope and require explicit exit", () => {
   const execute = continuationContent(activeState({ turnsCompleted: 4 }));
 

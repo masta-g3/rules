@@ -644,7 +644,7 @@
   created_at: '2026-11-30'
   discovered_from: workflow-002
 - id: workflow-004
-  status: pending
+  status: done
   title: Focus State Drop
   subtitle: Focus keeps plan and binding
   description: Starting Focus keeps the workflow plan and the worktree record, so
@@ -652,4 +652,5 @@
   priority: 2
   created_at: '2026-11-30'
   discovered_from: workflow-002
-  plan_file: agent-work/plans/workflow-004.md
+  plan_file: agent-work/history/20261207_workflow-004_focus_state_drop.md
+  completed_at: '2026-12-07'

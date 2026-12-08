@@ -531,10 +531,9 @@ export default function workflowRuntime(
 		const stopped = baseState.execution ? transition(baseState, { type: "end-focus" }).state : baseState;
 		const nextState = mode === "ticket" ? unlinkWorkflowTicketState(stopped, "command") : {};
 		currentAttention = parkedAttention(nextState.orchestration);
-		if (mode === "full" && worktreeLifecycle && !worktreeLifecycle.cleared) {
-			worktreeLifecycle = clearedWorktreeSnapshot(worktreeLifecycle);
-			publishContext(currentAttention);
-		} else publishContext(currentAttention);
+		// Both modes drop the worktree binding.
+		if (worktreeLifecycle && !worktreeLifecycle.cleared) worktreeLifecycle = clearedWorktreeSnapshot(worktreeLifecycle);
+		publishContext(currentAttention);
 		state = setState(pi, ctx, nextState);
 		return state;
 	};
