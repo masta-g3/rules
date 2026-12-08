@@ -444,19 +444,20 @@ test("settlement meters do not invent a denominator for missing or empty items",
 test("other steps publish a lens from activity stages and review passes", () => {
   const stageLabels = Object.fromEntries(Object.entries(WORKFLOW_ACTIVITIES).map(([step, items]) => [step, items.map((item) => item.stage)]));
   assert.deepEqual(stageLabels, {
-    "plan-md": ["inspect", "scope", "draft", "vet", "vet", "confirm"], execute: [],
-    review: ["audit", "fix", "accept", undefined], reflect: ["scan", "update", undefined], commit: ["archive", "record", "push"],
+    "plan-md": ["inspect", "scope", "draft", "audit", "revise", "confirm"], execute: [],
+    review: ["audit", "fix", "accept", undefined], reflect: ["audit", "update", undefined], commit: ["archive", "record", "push"],
   });
   // Plan ends in the user's confirmation, a gate without a count.
-  const planStages = (states) => ["inspect", "scope", "draft", "vet", "confirm"].map((label, index) => ({ label, state: states[index], ...(label === "confirm" ? { gate: true } : {}) }));
+  const planStages = (states) => ["inspect", "scope", "draft", "audit", "revise", "confirm"].map((label, index) => ({ label, state: states[index], ...(label === "confirm" ? { gate: true } : {}) }));
   let plan = startWorkflowStep({}, "plan-md");
-  assert.deepEqual(withWorkflowDefinition(plan).lens, { doing: "Inspecting code", stages: planStages(["active", "pending", "pending", "pending", "pending"]) });
+  assert.deepEqual(withWorkflowDefinition(plan).lens, { doing: "Inspecting code", stages: planStages(["active", "pending", "pending", "pending", "pending", "pending"]) });
   plan = setWorkflowActivity(plan, "writing-plan");
-  assert.deepEqual(withWorkflowDefinition(plan).lens.stages, planStages(["done", "done", "active", "pending", "pending"]));
-  for (const activity of ["reviewing-plan", "updating-plan"]) {
-    plan = setWorkflowActivity(plan, activity);
-    assert.deepEqual(withWorkflowDefinition(plan).lens.stages, planStages(["done", "done", "done", "active", "pending"]), activity);
-  }
+  assert.deepEqual(withWorkflowDefinition(plan).lens.stages, planStages(["done", "done", "active", "pending", "pending", "pending"]));
+  // The critic audits, then the agent revises; a second critic pass goes back to audit.
+  plan = setWorkflowActivity(plan, "reviewing-plan");
+  assert.deepEqual(withWorkflowDefinition(plan).lens.stages, planStages(["done", "done", "done", "active", "pending", "pending"]));
+  plan = setWorkflowActivity(plan, "updating-plan");
+  assert.deepEqual(withWorkflowDefinition(plan).lens.stages, planStages(["done", "done", "done", "done", "active", "pending"]));
   assert.equal(withWorkflowDefinition(setWorkflowActivity(plan, "plan-ready")).lens, undefined);
 
   let review = setWorkflowActivity(startWorkflowStep({}, "review"), "reviewing-implementation");
@@ -601,7 +602,7 @@ test("review and reflect lenses list agent-reported items and keep the final lis
   const cands = withWorkflowDefinition(reflect).lens;
   assert.equal(cands.doing, "STRUCTURE.md: Markdown safety rule");
   assert.equal(cands.progress, undefined);
-  assert.deepEqual(cands.stages, [{ label: "scan", state: "done" }, { label: "update", state: "active", progress: { completed: 2, total: 4 } }]);
+  assert.deepEqual(cands.stages, [{ label: "audit", state: "done" }, { label: "update", state: "active", progress: { completed: 2, total: 4 } }]);
   assert.deepEqual([cands.list.label, cands.list.head, cands.list.progress, cands.list.items.map((item) => item.state)], ["CANDS", "1 needs you · 1 no action", { completed: 2, total: 4 }, ["done", "active", "attention", "skipped"]]);
   reflect = setWorkflowActivity(reflect, "reflection-complete", [{ text: "STRUCTURE.md: transcript source", state: "done" }]);
   assert.deepEqual(withWorkflowDefinition(reflect).lens.list.items, [{ state: "done", text: "STRUCTURE.md: transcript source" }]);
