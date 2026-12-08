@@ -25,8 +25,8 @@ Launch each child with `allowNestedSubagents: true` and `nestedAgentAllowlist: [
 Keep the session card current with `set_orchestration`. Call it at kickoff and after each gate, launch, park, and merge. Send every ticket each time; a call replaces the whole snapshot.
 
 - `doing`: what the parent does now, such as `Running 2 tickets; next gate web-013 review`.
-- Per ticket: `id`, `state` (`queued`, `running`, `gated` while you check its gate, `parked`, `committed`), `step` (the child's current phase), `gates` (phase gates you accepted for it), `commit` (short hash once merged), and `note` (for a parked ticket, its question).
-- `pr`: the draft PR URL or state, once it exists.
+- Per ticket: `id`, `state` (`queued`, `running`, `gated` while you check its gate, `parked`, `committed`), `step` (the child's current phase), `gates` (phase gates you accepted for it), `commit` (short hash once merged), `note` (for a parked ticket, its question), and `blocker` (while something outside the ticket holds a running ticket back, such as a flaky test; omit once it clears).
+- Once a PR exists, include `pr` (its URL or label) and `prState` (`open`, `checks-failed` or `merged`) in each snapshot.
 
 A parked ticket with a `note` raises a blocked request on this session until it leaves `parked`. Send `tickets: []` when the run ends.
 

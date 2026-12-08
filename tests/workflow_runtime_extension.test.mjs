@@ -176,9 +176,10 @@ test("execute publishes plan nodes from the plan file, not from observed tool ca
     assert.deepEqual(lens().progress, { completed: 0, total: 1, unit: "tasks" });
     await writeFile(join(cwd, "agent-work/plans/meta-001.md"), "### Phase 1: Foundation\n- [x] Add contract\n## Acceptance Criteria\n- [ ] Contract holds\n");
     await runtime.emit("tool_execution_end", { toolName: "edit", toolCallId: "edit" });
-    assert.equal(lens().doing, "Contract holds");
-    assert.deepEqual(lens().stages.map((stage) => [stage.label, stage.state]), [["Foundation", "done"], ["accept", "active"]]);
-    assert.equal(lens().list.label, "ACCEPT");
+    // Execute ends at its last task; Review checks the criteria.
+    assert.equal(lens().doing, "Implementation complete");
+    assert.deepEqual(lens().stages.map((stage) => [stage.label, stage.state]), [["Foundation", "done"]]);
+    assert.notEqual(lens().list?.label, "ACCEPT");
     const restored = harness(cwd, runtime.branch, "Parity");
     await restored.emit("session_start", { reason: "resume" });
     assert.deepEqual(restored.latest("workflow-runtime").lens, lens());
@@ -920,7 +921,7 @@ test("a resumed Review whose plan file is gone drops its acceptance gate in one 
       assert.equal(entries(resumed), entries(live) + 1, reason);
       const lens = resumed.latest("workflow-runtime").lens;
       assert.equal(lens.list, undefined, reason);
-      assert.deepEqual(lens.stages.map((stage) => stage.label), ["review", "fix"], reason);
+      assert.deepEqual(lens.stages.map((stage) => stage.label), ["audit", "fix"], reason);
       assert.equal(resumed.planWidget, undefined, reason);
     }
   } finally { await rm(cwd, { recursive: true, force: true }); }
@@ -2396,7 +2397,7 @@ test("Plan lens counts answered and waiting questions per step run", async () =>
     await runtime.tools.get("set_workflow_activity").execute("a", { activityId: "reviewing-plan" }, undefined, undefined, runtime.ctx);
     await ask("q6", ["Keep it?"]);
     assert.equal(runtime.latest("workflow-runtime").activity.id, "reviewing-plan");
-    assert.deepEqual(list().items, [{ state: "done", text: "plan written" }, { state: "done", text: "1 answered" }, { state: "attention", text: "1 waiting: Keep it?" }, { state: "active", text: "critic pass 1" }]);
+    assert.deepEqual(list().items, [{ state: "done", text: "plan written" }, { state: "done", text: "1 answered" }, { state: "attention", text: "1 waiting: Keep it?" }]);
     await answer("q6");
     await runtime.commands.get("wf-ticket").handler("clear", runtime.ctx);
     assert.equal(runtime.latest("workflow-runtime").stepFacts, undefined);
@@ -2483,12 +2484,12 @@ test("Commit lens records commits per repo from reflogs, plus closeout and push"
     const lens = runtime.latest("workflow-runtime").lens;
     assert.equal(lens.list.head, "5 commits");
     assert.deepEqual(lens.list.items.slice(0, 2), [{ state: "done", text: "Plan archived" }, { state: "done", text: "Ticket meta-001 done" }]);
-    assert.deepEqual(lens.stages.map((stage) => stage.label), ["archive", "commit"]);
+    assert.deepEqual(lens.stages.map((stage) => stage.label), ["archive", "record"]);
 
     await runtime.tools.get("set_workflow_activity").execute("a", { activityId: "pushing-changes" }, undefined, undefined, runtime.ctx);
     await runtime.tools.get("complete_workflow").execute("done", {}, undefined, undefined, runtime.ctx);
     const done = runtime.latest("workflow-runtime").lens;
-    assert.deepEqual(done.stages, [{ label: "archive", state: "done" }, { label: "commit", state: "done" }, { label: "push", state: "done" }]);
+    assert.deepEqual(done.stages, [{ label: "archive", state: "done" }, { label: "record", state: "done" }, { label: "push", state: "done" }]);
     assert.equal(done.list.items.length, 8);
 
     const reloaded = harness(workspace, runtime.branch, runtime.name);

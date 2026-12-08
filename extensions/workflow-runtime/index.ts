@@ -11,9 +11,11 @@ import {
 	finalAssistantStopReason,
 	FOCUS_MODE_DISPLAY,
 	focusScope,
+	MAX_ORCHESTRATION_BLOCKER,
 	MAX_ORCHESTRATION_GATES,
 	MAX_ORCHESTRATION_NOTE,
 	MAX_ORCHESTRATION_TICKETS,
+	ORCHESTRATION_PR_STATES,
 	ORCHESTRATION_STATES,
 	orchestrationLens,
 	parkedAttention,
@@ -1117,6 +1119,7 @@ export default function workflowRuntime(
 		promptGuidelines: [
 			"Call set_orchestration only while orchestrating ticket subagents: at kickoff and after each gate, launch, park, and merge. Send every ticket each time.",
 			"Set gates to the number of phase gates you accepted for that ticket. A parked ticket's note is its question; it raises a blocked request until the ticket leaves parked.",
+			"Set a running ticket's blocker only while something outside the ticket holds it back, and prState once the pull request exists.",
 		],
 		parameters: Type.Object({
 			doing: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: "What the orchestrator is doing now" })),
@@ -1127,8 +1130,10 @@ export default function workflowRuntime(
 				note: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_ORCHESTRATION_NOTE, description: "Parked question or latest gate result" })),
 				commit: Type.Optional(Type.String({ description: "Short commit hash once committed" })),
 				gates: Type.Optional(Type.Integer({ minimum: 0, maximum: MAX_ORCHESTRATION_GATES, description: "Phase gates you accepted for this ticket" })),
+				blocker: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_ORCHESTRATION_BLOCKER, description: "What holds this running ticket back now, such as a flaky test; omit once it clears" })),
 			}), { maxItems: MAX_ORCHESTRATION_TICKETS }),
 			pr: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: "Pull request URL or state" })),
+			prState: Type.Optional(StringEnum(ORCHESTRATION_PR_STATES, { description: "The pull request's state, once one exists" })),
 		}),
 		async execute(toolCallId, params, _signal, _onUpdate, ctx) {
 			const before = parkedAttention(state.orchestration);
@@ -1313,7 +1318,7 @@ export default function workflowRuntime(
 				const answered = state.stepFacts?.questions?.answered ?? 0;
 				const waiting = text && requestId ? { count: questions!.length, text, requestId } : undefined;
 				// A question during critic review keeps the critic stage; earlier questions publish clarification.
-				const critic = WORKFLOW_ACTIVITIES["plan-md"].some((item) => item.stage === "critic" && item.id === state.activity?.id);
+				const critic = WORKFLOW_ACTIVITIES["plan-md"].some((item) => (item.stage === "audit" || item.stage === "revise") && item.id === state.activity?.id);
 				const base = critic ? state : setWorkflowActivity(state, "clarifying-requirements");
 				state = setState(pi, ctx, { ...base, stepFacts: { ...state.stepFacts, questions: { answered, ...(waiting ? { waiting } : {}) } } });
 			}
