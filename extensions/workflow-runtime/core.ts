@@ -492,7 +492,7 @@ export function setWorkflowTicketState(state: WorkflowState, ticketId: string | 
 }
 
 export function unlinkWorkflowTicketState(state: WorkflowState, source?: WorkflowSource): WorkflowState {
-	const { ticketId: _ticketId, plan: _plan, execution: _execution, stepFacts: _facts, stepItems: _items, ...unlinked } = state;
+	const { ticketId: _ticketId, worktreeRecord: _binding, plan: _plan, execution: _execution, stepFacts: _facts, stepItems: _items, ...unlinked } = state;
 	return { ...unlinked, ...(source ? { source } : {}) };
 }
 
@@ -701,11 +701,12 @@ Call end_focus when complete and verified, or blocked; include a brief summary.`
 export function transition(state: WorkflowState, event: RuntimeEvent): TransitionResult {
 	if (event.type === "activate-focus") {
 		const ticketId = event.ticketId ?? state.ticketId;
+		const { ticketId: _ticketId, ...kept } = withoutExecution(setWorkflowTicketState(state, ticketId));
 		return {
 			state: {
+				...kept,
 				...(event.scope === "execute" ? { activeStep: "execute" as const } : {}),
 				...(ticketId ? { ticketId } : {}),
-				...(state.orchestration ? { orchestration: state.orchestration } : {}),
 				execution: {
 					mode: "focus",
 					scope: event.scope,
