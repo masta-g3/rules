@@ -77,6 +77,7 @@ import { TodoPanel, TODO_PANEL_OVERLAY_OPTIONS, TODO_PANEL_SHORTCUT } from "./to
 const ENTRY_TYPE = "workflow-runtime";
 const EVENT_TYPE = "workflow-runtime-event";
 const RESET_ENTRY_TYPE = "workflow-runtime-reset";
+const METADATA_FAILURE_ENTRY_TYPE = "workflow-runtime-metadata-failure";
 const FORK_COMPACT_ENV = "PI_AGENT_HUB_FORK_COMPACT";
 const RESET_CAPABILITY = Symbol.for("pi-agent-hub.workflow-reset.v1");
 const FORK_COMPACT_ATTEMPT = /^[A-Za-z0-9_-]{16,80}$/;
@@ -544,6 +545,17 @@ export default function workflowRuntime(
 		settledMetadataStatus = status;
 	};
 
+	// Persist failures so they can be scanned from conversation files after the session ends.
+	const recordMetadataFailure = (operation: MetadataOperation, result: MetadataCallResult, kind: string) => {
+		pi.appendEntry(METADATA_FAILURE_ENTRY_TYPE, {
+			operation,
+			kind,
+			...(result.failure ? { message: result.failure.message } : {}),
+			...(kind === "parse" ? { received: rejectedMetadataText(result.text) } : {}),
+			models: result.attempts.length ? result.attempts.map((attempt) => attempt.model) : result.model ? [result.model] : [],
+		});
+	};
+
 	const callMetadata = async <T>(
 		ctx: ExtensionContext,
 		operation: MetadataOperation,
@@ -583,6 +595,7 @@ export default function workflowRuntime(
 			const failureKind = result.failure?.kind ?? "provider";
 			const nextStatus: MetadataStatus = { state: "failure", operation, result, failureKind };
 			rememberMetadataStatus(requestId, nextStatus);
+			recordMetadataFailure(operation, result, failureKind);
 			if (isLatestRequest) {
 				metadataStatus = nextStatus;
 				applyMetadataStatus(ctx);
@@ -595,6 +608,7 @@ export default function workflowRuntime(
 		if (parsed === undefined) {
 			const nextStatus: MetadataStatus = { state: "failure", operation, result, failureKind: "parse" };
 			rememberMetadataStatus(requestId, nextStatus);
+			recordMetadataFailure(operation, result, "parse");
 			if (isLatestRequest) {
 				metadataStatus = nextStatus;
 				applyMetadataStatus(ctx);

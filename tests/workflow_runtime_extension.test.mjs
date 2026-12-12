@@ -1711,6 +1711,13 @@ test("metadata status badge and command report timeout without login advice", as
     assert.match(report, /5000 ms/);
     assert.match(report, /timeout/i);
     assert.match(report, /claude-haiku-5-5/);
+
+    // Failures persist in the conversation file so they can be scanned after the session ends.
+    const failure = runtime.latest("workflow-runtime-metadata-failure");
+    assert.equal(failure.operation, "session name");
+    assert.equal(failure.kind, "timeout");
+    assert.match(failure.message, /timed out/i);
+    assert.deepEqual(failure.models, ["gpt-6-luna"]);
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
@@ -1838,6 +1845,10 @@ test("metadata status records parse failures separately from model failures", as
     assert.match(report, /Expected: 1–3 words, at most 32 characters, using letters, numbers and inner hyphens only/);
     assert.match(report, /Received: This response has too many title words/);
     assert.match(report, /No user action is required/);
+
+    const failure = runtime.latest("workflow-runtime-metadata-failure");
+    assert.equal(failure.kind, "parse");
+    assert.equal(failure.received, "This response has too many title words");
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
