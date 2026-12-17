@@ -2,7 +2,7 @@ import type { Api, Model, UserMessage } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 const SESSION_MODELS = [
-	{ provider: "openai-codex", id: "gpt-6-luna" },
+	{ provider: "openai-codex", id: "gpt-6.1-terra" },
 	{ provider: "claude-code", id: "claude-haiku-5-5" },
 ] as const;
 
@@ -130,7 +130,7 @@ export function createSessionModelCall(dependencies: SessionModelDependencies = 
 					maxTokens,
 					maxRetries: 0,
 					cacheRetention: "none",
-					reasoningEffort: "medium",
+					reasoningEffort: auth.model.id === SESSION_MODELS[0].id ? "low" : "medium",
 					timeoutMs: 5_000,
 				});
 				const latencyMs = Math.max(0, now() - attemptStarted);

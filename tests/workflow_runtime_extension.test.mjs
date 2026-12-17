@@ -1494,11 +1494,11 @@ test("explicit session-name-refresh awaits its model result and reports", async 
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
-test("session metadata models are fixed to Luna then Haiku", async () => {
+test("session metadata models are fixed to Terra then Haiku", async () => {
   const active = { provider: "openai-codex", id: "gpt-5.6-sol" };
   const candidates = new Map([
     ["claude-haiku-5-5", { provider: "claude-code", id: "claude-haiku-5-5" }],
-    ["gpt-6-luna", { provider: "openai-codex", id: "gpt-6-luna" }],
+    ["gpt-6.1-terra", { provider: "openai-codex", id: "gpt-6.1-terra" }],
   ]);
   const authenticated = [];
   const resolved = await resolveSessionModels({
@@ -1512,15 +1512,15 @@ test("session metadata models are fixed to Luna then Haiku", async () => {
     },
   });
 
-  assert.deepEqual(resolved.map(({ model }) => model.id), ["gpt-6-luna", "claude-haiku-5-5"]);
-  assert.deepEqual(authenticated, ["gpt-6-luna", "claude-haiku-5-5"]);
+  assert.deepEqual(resolved.map(({ model }) => model.id), ["gpt-6.1-terra", "claude-haiku-5-5"]);
+  assert.deepEqual(authenticated, ["gpt-6.1-terra", "claude-haiku-5-5"]);
   assert.equal(authenticated.includes(active.id), false);
 });
 
-test("metadata calls use medium reasoning, five seconds, and skip unsupported models", async () => {
+test("metadata calls use low reasoning for Terra, five seconds, and skip unsupported models", async () => {
   const candidates = new Map([
     ["claude-haiku-5-5", { provider: "claude-code", id: "claude-haiku-5-5" }],
-    ["gpt-6-luna", { provider: "openai-codex", id: "gpt-6-luna" }],
+    ["gpt-6.1-terra", { provider: "openai-codex", id: "gpt-6.1-terra" }],
   ]);
   const options = [];
   let clock = 0;
@@ -1529,7 +1529,7 @@ test("metadata calls use medium reasoning, five seconds, and skip unsupported mo
     async complete(model, _context, requestOptions) {
       options.push({ model: model.id, ...requestOptions });
       clock += 100;
-      if (model.id === "gpt-6-luna") {
+      if (model.id === "gpt-6.1-terra") {
         return { stopReason: "error", errorMessage: "not supported with a ChatGPT account", content: [] };
       }
       return { stopReason: "stop", content: [{ type: "text", text: "Metadata Runtime" }] };
@@ -1546,40 +1546,41 @@ test("metadata calls use medium reasoning, five seconds, and skip unsupported mo
   assert.equal(first.outcome, "success");
   assert.equal(first.model, "claude-haiku-5-5");
   assert.deepEqual(first.attempts.map((attempt) => [attempt.model, attempt.failure?.kind ?? attempt.outcome]), [
-    ["gpt-6-luna", "unsupported"],
+    ["gpt-6.1-terra", "unsupported"],
     ["claude-haiku-5-5", "success"],
   ]);
-  assert.ok(options.every((item) => item.reasoningEffort === "medium" && item.timeoutMs === 5_000));
+  assert.deepEqual(options.map((item) => item.reasoningEffort), ["low", "medium"]);
+  assert.ok(options.every((item) => item.timeoutMs === 5_000));
 
   options.length = 0;
   const second = await call(ctx, "prompt", "input", 64);
   assert.equal(second.outcome, "success");
   assert.deepEqual(options.map((item) => item.model), ["claude-haiku-5-5"]);
-  assert.deepEqual(second.skippedModels, ["gpt-6-luna"]);
+  assert.deepEqual(second.skippedModels, ["gpt-6.1-terra"]);
 
   call.reset();
   options.length = 0;
   const afterReset = await call(ctx, "prompt", "input", 64);
   assert.equal(afterReset.outcome, "success");
-  assert.deepEqual(options.map((item) => item.model), ["gpt-6-luna", "claude-haiku-5-5"]);
+  assert.deepEqual(options.map((item) => item.model), ["gpt-6.1-terra", "claude-haiku-5-5"]);
 });
 
 test("a reset isolates unsupported-model state from an older in-flight call", async () => {
   const candidates = new Map([
     ["claude-haiku-5-5", { provider: "claude-code", id: "claude-haiku-5-5" }],
-    ["gpt-6-luna", { provider: "openai-codex", id: "gpt-6-luna" }],
+    ["gpt-6.1-terra", { provider: "openai-codex", id: "gpt-6.1-terra" }],
   ]);
   const attempted = [];
-  let finishOldLuna;
-  let holdLuna = true;
+  let finishOldTerra;
+  let holdTerra = true;
   const call = createSessionModelCall({
     async complete(model) {
       attempted.push(model.id);
-      if (model.id === "gpt-6-luna" && holdLuna) {
-        holdLuna = false;
-        return new Promise((resolve) => { finishOldLuna = resolve; });
+      if (model.id === "gpt-6.1-terra" && holdTerra) {
+        holdTerra = false;
+        return new Promise((resolve) => { finishOldTerra = resolve; });
       }
-      if (model.id === "gpt-6-luna") return { stopReason: "stop", content: [{ type: "text", text: "Fresh Luna" }] };
+      if (model.id === "gpt-6.1-terra") return { stopReason: "stop", content: [{ type: "text", text: "Fresh Terra" }] };
       return { stopReason: "stop", content: [{ type: "text", text: "Haiku Fallback" }] };
     },
   });
@@ -1593,13 +1594,13 @@ test("a reset isolates unsupported-model state from an older in-flight call", as
   const oldCall = call(ctx, "prompt", "input", 64);
   await settle();
   call.reset();
-  finishOldLuna({ stopReason: "error", errorMessage: "not supported with a ChatGPT account", content: [] });
+  finishOldTerra({ stopReason: "error", errorMessage: "not supported with a ChatGPT account", content: [] });
   await oldCall;
 
   attempted.length = 0;
   const nextCall = await call(ctx, "prompt", "input", 64);
-  assert.equal(nextCall.model, "gpt-6-luna");
-  assert.deepEqual(attempted, ["gpt-6-luna"]);
+  assert.equal(nextCall.model, "gpt-6.1-terra");
+  assert.deepEqual(attempted, ["gpt-6.1-terra"]);
 });
 
 test("metadata calls go through the model registry so extension providers resolve", async () => {
@@ -1625,7 +1626,7 @@ test("metadata calls go through the model registry so extension providers resolv
 test("metadata model resolution distinguishes missing authentication", async () => {
   const candidates = new Map([
     ["claude-haiku-5-5", { provider: "claude-code", id: "claude-haiku-5-5" }],
-    ["gpt-6-luna", { provider: "openai-codex", id: "gpt-6-luna" }],
+    ["gpt-6.1-terra", { provider: "openai-codex", id: "gpt-6.1-terra" }],
   ]);
   const call = createSessionModelCall({ complete: async () => assert.fail("completion must not run") });
   const result = await call({
@@ -1688,9 +1689,9 @@ test("metadata status badge and command report timeout without login advice", as
     const runtime = harness(cwd, [], undefined, async () => ({
       outcome: "failure",
       failure: { kind: "timeout", message: "Request timed out after 5000ms" },
-      model: "gpt-6-luna",
+      model: "gpt-6.1-terra",
       latencyMs: 5_000,
-      attempts: [{ model: "gpt-6-luna", latencyMs: 5_000, outcome: "failure", failure: { kind: "timeout", message: "Request timed out after 5000ms" } }],
+      attempts: [{ model: "gpt-6.1-terra", latencyMs: 5_000, outcome: "failure", failure: { kind: "timeout", message: "Request timed out after 5000ms" } }],
       skippedModels: ["claude-haiku-5-5"],
     }));
     await runtime.emit("session_start", { reason: "new" });
@@ -1707,7 +1708,7 @@ test("metadata status badge and command report timeout without login advice", as
 
     await runtime.commands.get("session-metadata-status").handler("", runtime.ctx);
     const report = runtime.operations.at(-1).message;
-    assert.match(report, /gpt-6-luna/);
+    assert.match(report, /gpt-6.1-terra/);
     assert.match(report, /5000 ms/);
     assert.match(report, /timeout/i);
     assert.match(report, /claude-haiku-5-5/);
@@ -1717,7 +1718,7 @@ test("metadata status badge and command report timeout without login advice", as
     assert.equal(failure.operation, "session name");
     assert.equal(failure.kind, "timeout");
     assert.match(failure.message, /timed out/i);
-    assert.deepEqual(failure.models, ["gpt-6-luna"]);
+    assert.deepEqual(failure.models, ["gpt-6.1-terra"]);
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
@@ -1821,7 +1822,7 @@ test("an older metadata request cannot overwrite the latest badge state", async 
     delayed.calls[0].resolve({
       outcome: "failure",
       failure: { kind: "timeout", message: "Late timeout" },
-      model: "gpt-6-luna",
+      model: "gpt-6.1-terra",
       latencyMs: 5_000,
       attempts: [],
       skippedModels: [],
