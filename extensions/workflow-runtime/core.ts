@@ -4,7 +4,7 @@ export type WorkflowStepDefinition = {
 	label?: string;
 };
 
-import { MAX_ATTENTION, normalizeText, stableRequestId } from "./session-context.ts";
+import { isProjectCwd, MAX_ATTENTION, normalizeText, stableRequestId } from "./session-context.ts";
 
 export type WorkflowModeDisplay = {
 	id: string;
@@ -122,6 +122,7 @@ export type LensRunNode = { label: string; state: "done" | "active" | "pending" 
 export const ORCHESTRATION_STATES = ["queued", "running", "gated", "parked", "committed"] as const;
 export const MAX_ORCHESTRATION_TICKETS = 24;
 export const MAX_ORCHESTRATION_NOTE = 80;
+export const MAX_ORCHESTRATION_TITLE = 80;
 export const MAX_ORCHESTRATION_GATES = 99;
 export const MAX_ORCHESTRATION_BLOCKER = 60;
 export const ORCHESTRATION_PR_STATES = ["open", "checks-failed", "merged"] as const;
@@ -129,7 +130,9 @@ const MAX_ORCHESTRATION_TEXT = 120;
 const MAX_ORCHESTRATION_ID = 80;
 export type OrchestrationTicket = {
 	id: string;
-	// From the project backlog when the tool runs; the orchestrator never sends it.
+	repoRoot?: string;
+	fallbackTitle?: string;
+	// Resolved afresh on each publication, independently of the fallback.
 	title?: string;
 	state: (typeof ORCHESTRATION_STATES)[number];
 	step?: StepName;
@@ -315,6 +318,10 @@ export function setOrchestration(
 		if (raw.commit !== undefined && (typeof raw.commit !== "string" || !SHORT_HASH.test(raw.commit))) throw new Error(`${where} commit must be a short hash.`);
 		if (raw.gates !== undefined && (!Number.isInteger(raw.gates) || (raw.gates as number) < 0 || (raw.gates as number) > MAX_ORCHESTRATION_GATES)) throw new Error(`${where} gates must be a whole number from 0 to ${MAX_ORCHESTRATION_GATES}.`);
 		const before = previous?.tickets.find((ticket) => ticket.id === id);
+		const repoRoot = raw.repoRoot === undefined ? before?.repoRoot : raw.repoRoot;
+		if (repoRoot !== undefined && !isProjectCwd(repoRoot)) throw new Error(`${where} repoRoot must be an absolute repository path.`);
+		const fallbackTitle = boundedField(raw.fallbackTitle, MAX_ORCHESTRATION_TITLE, `${where} fallbackTitle`)
+			?? (repoRoot === before?.repoRoot ? before?.fallbackTitle : undefined);
 		const stillParked = state === "parked" && before?.state === "parked";
 		const requestId = state !== "parked" ? undefined : stillParked && before.requestId ? before.requestId : stableRequestId(`${requestSeed}:${id}`);
 		// A parked episode keeps its question until the ticket leaves parked, even when a later call omits it.
@@ -324,6 +331,8 @@ export function setOrchestration(
 		return {
 			id,
 			state,
+			...(repoRoot ? { repoRoot } : {}),
+			...(fallbackTitle ? { fallbackTitle } : {}),
 			...(raw.step !== undefined ? { step: raw.step as StepName } : {}),
 			...(note ? { note } : {}),
 			...(raw.commit !== undefined ? { commit: (raw.commit as string).toLowerCase() } : {}),

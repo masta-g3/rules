@@ -14,6 +14,7 @@ import {
 	MAX_ORCHESTRATION_BLOCKER,
 	MAX_ORCHESTRATION_GATES,
 	MAX_ORCHESTRATION_NOTE,
+	MAX_ORCHESTRATION_TITLE,
 	MAX_ORCHESTRATION_TICKETS,
 	ORCHESTRATION_PR_STATES,
 	ORCHESTRATION_STATES,
@@ -1018,6 +1019,24 @@ export default function workflowRuntime(
 	});
 
 	pi.registerTool({
+		name: "clear_workflow",
+		label: "Clear Workflow",
+		description: "Clear a completed Commit workflow and unlink its ticket without changing the session name or backlog.",
+		promptSnippet: "Clear a completed workflow when the user moves to an unrelated task",
+		promptGuidelines: [
+			"After Commit is complete, use clear_workflow only when the user clearly switches to an unrelated task, then use set_session_name. Keep the workflow on completion and for related follow-ups. For a new ticket, use set_workflow_ticket instead.",
+		],
+		parameters: Type.Object({}),
+		async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
+			if (state.activeStep !== "commit" || !state.currentStepComplete || state.orchestration || state.execution?.mode === "focus") {
+				throw new Error("Agent clearing requires a completed Commit with no orchestration or focus session.");
+			}
+			clearTaskState(ctx, "full");
+			return { content: [{ type: "text", text: "Workflow and ticket cleared." }], details: {} };
+		},
+	});
+
+	pi.registerTool({
 		name: "start_focus",
 		label: "Start Focus",
 		description: "Enable autonomous focus mode for long-running Execute or standalone work.",
@@ -1138,6 +1157,8 @@ export default function workflowRuntime(
 			doing: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: "What the orchestrator is doing now" })),
 			tickets: Type.Array(Type.Object({
 				id: Type.String({ description: "Ticket id like engine-003" }),
+				repoRoot: Type.Optional(Type.String({ description: "Absolute root containing this ticket's agent-work/features.yaml when outside the primary project. Retained by ticket ID." })),
+				fallbackTitle: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_ORCHESTRATION_TITLE, description: "Short title for work without a backlog title" })),
 				state: StringEnum(ORCHESTRATION_STATES),
 				step: Type.Optional(StringEnum(WORKFLOW_DEFINITION.map((step) => step.id))),
 				note: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_ORCHESTRATION_NOTE, description: "Parked question or latest gate result" })),
@@ -1154,7 +1175,7 @@ export default function workflowRuntime(
 			// Each ticket line names its title from the backlog the orchestrator plans from.
 			const root = effectiveProjectCwd(ctx.cwd);
 			const orchestration = validated && { ...validated, tickets: await Promise.all(validated.tickets.map(async (ticket) => {
-				const title = (await readTicketContext(root, ticket.id))?.title;
+				const title = (await readTicketContext(ticket.repoRoot ?? root, ticket.id))?.title ?? ticket.fallbackTitle;
 				return title ? { ...ticket, title } : ticket;
 			})) };
 			const { orchestration: _previous, ...rest } = state;

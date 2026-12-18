@@ -19,10 +19,12 @@ export const MAX_PROGRESS = 120;
 export const MAX_GOAL = 80;
 const MAX_PROJECT_CWD = 4_096;
 
+export function isProjectCwd(value: unknown): value is string {
+	return typeof value === "string" && value.length <= MAX_PROJECT_CWD && !value.includes("\0") && isAbsolute(value);
+}
+
 export function effectiveProjectCwd(cwd: string, primaryCwd = process.env.PI_AGENT_HUB_PRIMARY_CWD): string {
-	return typeof primaryCwd === "string" && primaryCwd.length <= MAX_PROJECT_CWD && !primaryCwd.includes("\0") && isAbsolute(primaryCwd)
-		? primaryCwd
-		: cwd;
+	return isProjectCwd(primaryCwd) ? primaryCwd : cwd;
 }
 
 export type SessionAttention = {

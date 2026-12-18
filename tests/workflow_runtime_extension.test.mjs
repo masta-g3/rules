@@ -2127,6 +2127,33 @@ test("workflow widget uses positional full and bounded narrow markers", async ()
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
+test("agent clear requires completed Commit and releases the ticket name across reload", async () => {
+  const cwd = await project();
+  try {
+    const runtime = harness(cwd, [], "Metadata redesign");
+    const call = (tool, params = {}) => runtime.tools.get(tool).execute(tool, params, undefined, undefined, runtime.ctx);
+    await runtime.emit("input", { source: "interactive", text: "/skill:review meta-001" });
+    await call("set_workflow_activity", { activityId: "review-complete" });
+    await assert.rejects(call("clear_workflow"), /completed Commit/);
+    await runtime.emit("input", { source: "interactive", text: "/skill:commit meta-001" });
+    await assert.rejects(call("clear_workflow"), /completed Commit/);
+    await call("complete_workflow");
+    await call("set_orchestration", { tickets: [{ id: "other-001", state: "running" }] });
+    await assert.rejects(call("clear_workflow"), /orchestration/);
+    assert.equal(runtime.latest("pi-agent-hub-context").ticket.id, "meta-001");
+    await call("set_orchestration", { tickets: [] });
+    await call("clear_workflow");
+    assert.equal(runtime.latest("workflow-runtime").activeStep, undefined);
+    assert.equal(runtime.latest("pi-agent-hub-context").ticket, undefined);
+    assert.equal(runtime.name, "Metadata redesign");
+    await call("set_session_name", { name: "Sidebar Layout" });
+    const resumed = harness(cwd, runtime.branch, runtime.name);
+    await resumed.emit("session_start", { reason: "reload" });
+    assert.equal(resumed.latest("pi-agent-hub-context").ticket, undefined);
+    assert.equal(resumed.name, "Sidebar Layout");
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
 test("complete workflow retains all-check terminal state until replacement or clear", async () => {
   const cwd = await project();
   try {
@@ -2616,6 +2643,37 @@ test("Commit lens reads repositories from a bound worktree record", async () => 
     await runtime.emit("tool_execution_end", { toolCallId: "c2", toolName: "bash", isError: false });
     assert.deepEqual(runtime.latest("workflow-runtime").stepFacts.commits.map((item) => item.subject), ["Commit p", "Commit e"]);
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("orchestration refreshes titles from each bound backlog across reloads", async () => {
+  const cwd = await project();
+  try {
+    const engine = join(cwd, "engine");
+    const app = join(cwd, "app");
+    for (const root of [engine, app]) await mkdir(join(root, "agent-work"), { recursive: true });
+    const backlog = (root, id, title) => writeFile(join(root, "agent-work/features.yaml"), `- id: ${id}\n  title: ${title}\n`);
+    await backlog(engine, "meta-001", "Event history");
+    await backlog(app, "other-001", "Browser history");
+    const publish = async (runtime, tickets) => {
+      await runtime.tools.get("set_orchestration").execute("run", { tickets }, undefined, undefined, runtime.ctx);
+      return runtime.latest("workflow-runtime").lens.run.tickets.map((ticket) => ticket.title);
+    };
+    const runtime = harness(cwd, [], "Events");
+    const tickets = ["meta-001", "other-001", "extra-001"].map((id) => ({ id, state: "queued" }));
+    assert.deepEqual(await publish(runtime, [
+      { ...tickets[0], repoRoot: engine, fallbackTitle: "Not the backlog title" },
+      { ...tickets[1], repoRoot: app },
+      { ...tickets[2], fallbackTitle: "Ad hoc" },
+    ]), ["Event history", "Browser history", "Ad hoc"]);
+    const reloaded = harness(cwd, runtime.branch, runtime.name);
+    await reloaded.emit("session_start", { reason: "reload" });
+    await backlog(engine, "meta-001", "Event timeline");
+    tickets[0].state = "running";
+    assert.deepEqual(await publish(reloaded, tickets), ["Event timeline", "Browser history", "Ad hoc"]);
+    await assert.rejects(publish(reloaded, [{ ...tickets[0], repoRoot: "engine" }]), /absolute/);
+    await reloaded.tools.get("set_orchestration").execute("clear", { tickets: [] }, undefined, undefined, reloaded.ctx);
+    assert.deepEqual(await publish(reloaded, tickets), ["Metadata redesign", "Other ticket", undefined]);
+  } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
 test("set_orchestration publishes a lens-only entry once the parent's step completes", async () => {
