@@ -26,5 +26,5 @@ Use `$SKILLS_ROOT/_lib/features_yaml.sh` to list epics, register tickets, select
 
 - `register` generates the ID and appends the ticket in one mutation.
 - `get <feature-id> --output json` inspects one feature.
-- `next-id` is for inspection, not reserving IDs before ticket creation.
+- `next-id` previews the ID without reserving it. It, `register`, and `create` warn on stderr when the exact epic already has eight or more tickets across all statuses. The warning does not block creation or change JSON output.
 - `describe` explains helper commands, not feature IDs.

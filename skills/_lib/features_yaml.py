@@ -35,6 +35,7 @@ MUTABLE_STATUSES = STATUSES - {"done"}
 DEFAULT_FEATURES_FILE = "agent-work/features.yaml"
 PLAN_DIR = "agent-work/plans"
 MAX_ID_CHARS = 80
+EPIC_TARGET = 8
 MAX_TITLE_CHARS = 32
 MAX_SUBTITLE_CHARS = 64
 MAX_DESCRIPTION_CHARS = 240
@@ -287,6 +288,21 @@ def next_feature_id(data: list[dict], epic: str) -> str:
     return f"{epic}-{max_id + 1:03d}"
 
 
+def warn_epic_size(data: list[dict], feature_id: str) -> None:
+    epic = feature_id.rsplit("-", 1)[0]
+    count = sum(
+        1 for feature in data
+        if isinstance(feature.get("id"), str) and (match := ID_PATTERN.match(feature["id"]))
+        and match.group("epic") == epic
+    )
+    if count >= EPIC_TARGET:
+        print(
+            f"Warning: {epic} already has {count} tickets (target: {EPIC_TARGET}). "
+            f"Consider a focused new epic before adding {feature_id}.",
+            file=sys.stderr,
+        )
+
+
 def validate_new_feature(payload: dict, *, command: str) -> str:
     feature_id = payload.get("id")
     if not isinstance(feature_id, str):
@@ -309,6 +325,7 @@ def append_feature(path_str: str, payload: dict, *, command: str, dry_run: bool)
     if any(feature.get("id") == feature_id for feature in data):
         fail(f"feature already exists in features.yaml: {feature_id}")
 
+    warn_epic_size(data, feature_id)
     result = dict(payload)
     if not dry_run:
         data.append(result)
@@ -383,6 +400,7 @@ def register_feature(path_str: str, payload: dict, *, dry_run: bool) -> dict[str
 
     if any(feature.get("id") == result["id"] for feature in data):
         fail(f"feature already exists in features.yaml: {result['id']}")
+    warn_epic_size(data, result["id"])
     if not dry_run:
         data.append(result)
         save_features(path_str, data)
@@ -507,7 +525,9 @@ def list_epics(path_str: str) -> dict[str, Any]:
 def next_id(path_str: str, epic: str) -> dict[str, Any]:
     epic = ensure_epic(epic)
     data = load_features(path_str)
-    return {"command": "next-id", "epic": epic, "next_id": next_feature_id(data, epic)}
+    feature_id = next_feature_id(data, epic)
+    warn_epic_size(data, feature_id)
+    return {"command": "next-id", "epic": epic, "next_id": feature_id}
 
 
 def filter_by_epic(data: list[dict], epic_filter: str | None) -> list[dict]:

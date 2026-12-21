@@ -225,6 +225,26 @@ class FeaturesYamlCliTest(unittest.TestCase):
         result = self.run_helper("next")
         self.assertIn("No agent-work/features.yaml found", result.stdout)
 
+    def test_epic_size_warning_is_advisory_and_counts_exact_epic(self) -> None:
+        self.write_features([
+            *({"id": f"monitor-{n:03d}", "status": "done"} for n in range(1, 8)),
+            {"id": "monitor-ui-001"},
+        ])
+        eighth = self.run_helper("create", "--json", '{"id":"monitor-044"}')
+        self.assertNotIn("warning", eighth.stderr.lower())
+        preview = self.run_helper("next-id", "monitor", "--output", "json")
+        self.assertEqual(json.loads(preview.stdout)["next_id"], "monitor-045")
+        ticket = {"epic": "monitor", "title": "Alert history", "subtitle": "Show recent alert events",
+                  "description": "Users can see recent alerts.", "priority": 2}
+        created = self.run_helper("register", "--json", json.dumps(ticket), "--output", "json")
+        self.assertEqual(json.loads(created.stdout)["feature"]["id"], "monitor-045")
+        for result in (preview, created):
+            self.assertIn("monitor", result.stderr)
+            self.assertIn("8 tickets", result.stderr)
+        extra = self.run_helper("create", "--json", '{"id":"monitor-046"}', "--dry-run")
+        self.assertIn("9 tickets", extra.stderr)
+        self.assertEqual(len(yaml.safe_load(self.features_file.read_text())), 10)
+
     def test_register_allocates_next_id_and_appends_feature(self) -> None:
         self.write_features(
             [

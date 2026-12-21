@@ -12,7 +12,7 @@ If scope or boundaries are unclear, ask the user before proceeding.
 
 Explore the code the epic touches first. Then break the epic into **vertical slices**: each ticket cuts a thin, complete path through every layer it needs and can be demonstrated or tested on its own. Each fits one session and has one "it works when..." outcome.
 
-- Target **4-10 tickets**. 11+ means split into multiple epics.
+- Aim for **8 tickets or fewer per epic**, including existing tickets. If the breakdown would exceed eight, flag it during review and propose a split by outcome. Keep a larger epic when the work belongs together.
 - Put refactoring that makes later tickets easier first.
 - For a wide mechanical change that breaks many call sites at once, add the new form beside the old, migrate callers in batches, then remove the old form, so each ticket stays green.
 - Ticket only work you can state precisely now. Keep the rest under "Not yet specified" in the epic doc; do not pre-slice it.
@@ -38,7 +38,7 @@ The doc is an index: point to tickets and plans; do not repeat their detail.
 
 ### 4. Register Tickets
 
-Choose a short epic prefix. Check existing prefixes via `$SKILLS_ROOT/_lib/features_yaml.sh epics` and extend an existing epic if the work belongs there.
+Check existing prefixes via `$SKILLS_ROOT/_lib/features_yaml.sh epics`. Choose a short prefix for the outcome, not a broad subsystem.
 
 Register each ticket through `ticket-init` in dependency order, adding `depends_on` (real blockers only) and `references: ["agent-work/plans/{epic}-000.md"]`. Use priority 1 for refactor and foundation tickets. Update the epic doc with the assigned IDs.
 

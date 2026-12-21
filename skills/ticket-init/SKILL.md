@@ -15,11 +15,13 @@ Read the input as natural language. Infer whether it describes one ticket or mul
 
 Use the epic if mentioned in the description. Otherwise, extract existing prefixes and match semantically. If ambiguous or no match, ask the user.
 
-Epic prefixes should be concise, self-explanatory slugs of 1-3 short words, usually lowercase kebab-case. Prefer creating a new focused epic over adding unrelated tickets to a broad or muddy existing epic. Reuse an existing epic only when the ticket clearly belongs to the same coherent work area.
+Epic prefixes should be concise, self-explanatory slugs of 1-3 short words, usually lowercase kebab-case. Prefer creating a new focused epic over adding unrelated tickets to a broad or muddy existing epic. Reuse an existing epic only for the same concrete outcome, not just the same subsystem.
 
 ```bash
 $SKILLS_ROOT/_lib/features_yaml.sh epics
 ```
+
+Before extending an epic, run `$SKILLS_ROOT/_lib/features_yaml.sh next-id <epic>` for a size check. If it warns, tell the user once per batch. Prefer a focused new prefix for a distinct outcome. Keep the requested prefix or extend the epic when the ticket finishes its original outcome. Eight is a target, not a gate; no extra approval is required.
 
 ### 2. Register Ticket
 
