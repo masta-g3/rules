@@ -56,20 +56,24 @@ Maximum 32 characters.
 Return only the name.
 Do not include a ticket ID, label, quote, or punctuation.`;
 
-export const PROGRESS_PROMPT = `Summarize an agent's progress from the ticket, if any, and the recent conversation.
-Return only a JSON object: {"goal":"…","done":"…","next":"…"}.
-goal: a short action-and-object task title, at most 80 characters. Name only the topic, not the instructions for this turn.
-For "Debug the failing addition test. Do not fix it yet", goal is "Debug addition", never "Debug addition without fixing it".
-Exclude permissions, restrictions, output format, procedure and completion status from goal.
-If Previous goal is nonempty, copy it exactly unless the user explicitly changes the topic. A fix, more tests or changed permission within the same task keeps the same goal.
-On an explicit topic switch, write a title for the new topic, e.g. "Explain blue sky".
-done: what the agent has concretely achieved so far in this task, in at most 60 characters. It is read in a one-line list row: name the result, not the steps.
+const PROGRESS_FIELDS = `done: what the agent has concretely achieved so far in this task, in at most 60 characters. It is read in a one-line list row: name the result, not the steps.
 next: what the agent will do or is waiting for next, in at most 120 characters.
 Each value is one plain sentence stating present or past facts.
 Start with the verb and name no subject: "Fixed the login redirect.", not "The assistant fixed…".
 Name the concrete thing changed, found, or awaited, so the sentence is useful on its own.
 Do not include ticket IDs, markdown, or speculation.
 Use an empty string when unknown.`;
+
+export const PROGRESS_PROMPT = `Summarize progress from the recent conversation.
+Return only a JSON object: {"goal":"…","done":"…","next":"…"}.
+goal: the outcome the user wants, at most 80 characters. Explain what success looks like, not the topic, procedure or current stage.
+For "Debug the failing addition test", use "Identify why the addition test fails", not "Addition debugging".
+Keep the previous goal unchanged unless the user changes the intended outcome.
+${PROGRESS_FIELDS}`;
+
+export const TICKET_PROGRESS_PROMPT = `Summarize progress on the linked ticket from the recent conversation.
+Return only a JSON object: {"done":"…","next":"…"}.
+${PROGRESS_FIELDS}`;
 
 export function normalizeText(value: unknown, max: number): string | undefined {
 	if (typeof value !== "string") return undefined;
@@ -219,14 +223,16 @@ function progressFields(value: Record<string, unknown>): Omit<ProgressNote, "upd
 	return goal || done || next ? { ...(goal ? { goal } : {}), ...(done ? { done } : {}), ...(next ? { next } : {}) } : undefined;
 }
 
-export function parseProgressNote(raw: string): Omit<ProgressNote, "updatedAt"> | undefined {
+export function parseProgressNote(raw: string, includeGoal = true): Omit<ProgressNote, "updatedAt"> | undefined {
 	const text = raw.replace(/```(?:json)?/giu, "");
 	const start = text.indexOf("{");
 	const end = text.lastIndexOf("}");
 	if (start < 0 || end < start) return undefined;
 	let value: unknown;
 	try { value = JSON.parse(text.slice(start, end + 1)); } catch { return undefined; }
-	return value && typeof value === "object" && !Array.isArray(value) ? progressFields(value as Record<string, unknown>) : undefined;
+	if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+	const fields = value as Record<string, unknown>;
+	return progressFields(includeGoal ? fields : { done: fields.done, next: fields.next });
 }
 
 function parseProgress(value: unknown): ProgressNote | undefined {

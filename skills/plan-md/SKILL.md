@@ -14,7 +14,7 @@ Only start planning when authorized by the user. Reading this skill does not aut
 
 When the tools are available:
 - Before starting, call `set_workflow_step` with `stepId: "plan-md"`. Changing the indicator does not authorize additional work.
-- Once the ticket is identified, call `set_workflow_ticket`. For an approved Rules-owned worktree, bind the exact returned record through `worktreeRecord`.
+- If this session owns the ticket, call `set_workflow_ticket` with its ID and, for a Rules-owned worktree, the exact `worktreeRecord`. An orchestrator plans in the ticket checkout but leaves the link to the worker.
 - The initial activity is `inspecting-code`; `ask_user_question` publishes `clarifying-requirements`. Do not duplicate these signals.
 - Call `set_workflow_activity` with `writing-plan` before drafting, `updating-plan` before critic-driven edits, and `plan-ready` before the successful report.
 - Launch `plan-critic` through `tmux_subagent`; Pi publishes `reviewing-plan` and increments the pass count. Only for a non-tmux launch, publish `reviewing-plan` manually before each pass. Never do both.

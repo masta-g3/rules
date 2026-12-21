@@ -1354,7 +1354,7 @@ test("automatic naming is detached, survives its own turn start, and rejects exa
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
-test("title-less explicit tickets name from ticket and conversation context", async () => {
+test("title-less tickets use the ID until an explicit refresh requests a name", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "workflow-titleless-"));
   try {
     await mkdir(join(cwd, "agent-work"), { recursive: true });
@@ -1372,14 +1372,17 @@ test("title-less explicit tickets name from ticket and conversation context", as
     await runtime.commands.get("wf-ticket").handler("legacy-001", runtime.ctx);
     await settle();
 
-    assert.equal(delayed.calls.length, 1);
+    assert.equal(delayed.calls.length, 0);
+    assert.equal(runtime.name, "legacy-001");
+    const firstRefresh = runtime.commands.get("session-name-refresh").handler("", runtime.ctx);
+    for (let attempt = 0; attempt < 100 && !delayed.calls.length; attempt++) await settle();
     assert.match(delayed.calls[0].input, /legacy-001/);
     assert.match(delayed.calls[0].input, /Preserve useful legacy ticket context/);
     assert.match(delayed.calls[0].input, /User can name a legacy ticket without an authored title/);
     assert.doesNotMatch(delayed.calls[0].input, /SECOND_OLDEST/);
     assert.match(delayed.calls[0].input, /NEWEST_END/);
     delayed.calls[0].resolve("Legacy Metadata");
-    await settle();
+    await firstRefresh;
     assert.equal(runtime.name, "Legacy Metadata");
     const refresh = runtime.commands.get("session-name-refresh").handler("", runtime.ctx);
     for (let attempt = 0; attempt < 100 && delayed.calls.length < 2; attempt++) await settle();
@@ -1400,8 +1403,10 @@ test("failed title-less refresh keeps the linked name and reports failure", asyn
     await writeFile(join(cwd, "agent-work/features.yaml"), "- id: legacy-001\n  subtitle: Keep the task name stable\n");
     const runtime = harness(cwd, [], undefined, delayed.call);
     await runtime.commands.get("wf-ticket").handler("legacy-001", runtime.ctx);
+    const firstRefresh = runtime.commands.get("session-name-refresh").handler("", runtime.ctx);
+    for (let attempt = 0; attempt < 100 && !delayed.calls.length; attempt++) await settle();
     delayed.calls[0].resolve("Existing Legacy Work");
-    await settle();
+    await firstRefresh;
     const refresh = runtime.commands.get("session-name-refresh").handler("", runtime.ctx);
     for (let attempt = 0; attempt < 100 && delayed.calls.length < 2; attempt++) await settle();
     assert.equal(delayed.calls.length, 2);
@@ -1415,19 +1420,18 @@ test("failed title-less refresh keeps the linked name and reports failure", asyn
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
-test("ticket title edits replace generated names on refresh", async () => {
+test("ticket title edits replace the ID on refresh without a model call", async () => {
   const cwd = await project();
   const delayed = delayedModel();
   try {
     await writeFile(join(cwd, "agent-work/features.yaml"), "- id: legacy-001\n  subtitle: Keep the task name stable\n");
     const runtime = harness(cwd, [], undefined, delayed.call);
     await runtime.commands.get("wf-ticket").handler("legacy-001", runtime.ctx);
-    delayed.calls[0].resolve("Generated Legacy Work");
-    await settle();
+    assert.equal(runtime.name, "legacy-001");
     await writeFile(join(cwd, "agent-work/features.yaml"), "- id: legacy-001\n  title: Authored Legacy Work\n");
     await runtime.commands.get("session-name-refresh").handler("", runtime.ctx);
     assert.equal(runtime.name, "Authored Legacy Work");
-    assert.equal(delayed.calls.length, 1);
+    assert.equal(delayed.calls.length, 0);
     assert.equal(runtime.operations.at(-1).message, 'Session renamed to “Authored Legacy Work” from legacy-001.');
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
@@ -1439,13 +1443,14 @@ test("title-less tickets protect their name while generation is pending", async 
     await writeFile(join(cwd, "agent-work/features.yaml"), "- id: legacy-001\n  subtitle: Keep the task name stable\n");
     const runtime = harness(cwd, [], "Previous discussion", delayed.call);
     await runtime.commands.get("wf-ticket").handler("legacy-001", runtime.ctx);
-    assert.equal(delayed.calls.length, 1);
+    const refresh = runtime.commands.get("session-name-refresh").handler("", runtime.ctx);
+    for (let attempt = 0; attempt < 100 && !delayed.calls.length; attempt++) await settle();
     assert.equal(runtime.name, "legacy-001");
     runtime.externalName("Review stage");
     await runtime.emit("session_info_changed", { name: "Review stage" });
     assert.equal(runtime.name, "legacy-001");
     delayed.calls[0].resolve("Legacy Work");
-    await settle();
+    await refresh;
     assert.equal(runtime.name, "Legacy Work");
     runtime.externalName("Another stage");
     await runtime.emit("session_info_changed", { name: "Another stage" });
@@ -2140,7 +2145,7 @@ test("agent clear requires completed Commit and releases the ticket name across 
     await call("complete_workflow");
     await call("set_orchestration", { tickets: [{ id: "other-001", state: "running" }] });
     await assert.rejects(call("clear_workflow"), /orchestration/);
-    assert.equal(runtime.latest("pi-agent-hub-context").ticket.id, "meta-001");
+    assert.equal(runtime.latest("pi-agent-hub-context").ticket, undefined);
     await call("set_orchestration", { tickets: [] });
     await call("clear_workflow");
     assert.equal(runtime.latest("workflow-runtime").activeStep, undefined);
@@ -2350,9 +2355,8 @@ test("finished turns publish a progress note that survives later publishes and r
     await runtime.emit("agent_end", end);
     await runtime.emit("agent_end", end);
     assert.equal(delayed.calls.length, 1);
-    assert.match(delayed.calls[0].prompt, /"done"/);
-    assert.match(delayed.calls[0].input, /Previous goal: ""[\s\S]*Ticket: meta-001[\s\S]*Assistant: Added the contract type\.$/);
-    delayed.calls[0].resolve('```json\n{"done":"Added the contract type.","next":"Write the tests."}\n```');
+    assert.match(delayed.calls[0].input, /Ticket: meta-001[\s\S]*Assistant: Added the contract type\.$/);
+    delayed.calls[0].resolve('```json\n{"goal":"Ignore this duplicate","done":"Added the contract type.","next":"Write the tests."}\n```');
     await settle();
     const progress = runtime.latest("pi-agent-hub-context").progress;
     assert.deepEqual({ ...progress, updatedAt: 0 }, { done: "Added the contract type.", next: "Write the tests.", updatedAt: 0 });
@@ -2676,6 +2680,145 @@ test("orchestration refreshes titles from each bound backlog across reloads", as
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
+test("kickoff discards pending metadata and reload drops a previous run's automatic notes", async () => {
+  const cwd = await project();
+  try {
+    const delayed = delayedModel();
+    const task = { type: "message", message: { role: "user", content: "Choose map art" } };
+    const runtime = harness(cwd, [task], undefined, delayed.call);
+    await runtime.emit("input", { source: "interactive", text: task.message.content });
+    await runtime.emit("agent_end", { messages: [] });
+    assert.equal(delayed.calls.length, 2);
+    const run = { goal: "Pick the pilot", tickets: [{ id: "meta-001", state: "running" }] };
+    await runtime.tools.get("set_orchestration").execute("run", run, undefined, undefined, runtime.ctx);
+    delayed.calls[0].resolve("Old name");
+    delayed.calls[1].resolve('{"goal":"Older goal","next":"Outdated"}');
+    await settle();
+    assert.equal(runtime.name, undefined);
+    assert.equal(runtime.latest("pi-agent-hub-context").progress, undefined);
+    const attention = { kind: "blocked", text: "Choose a direction" };
+    const stale = { type: "custom", customType: "pi-agent-hub-context", data: { version: 1, updatedAt: 1, attention, progress: { goal: "Older goal", updatedAt: 1 } } };
+    const resumed = harness(cwd, [...runtime.branch, stale], "Map Epic", delayed.call);
+    const start = resumed.branch.length;
+    await resumed.emit("session_start", { reason: "reload" });
+    const updates = resumed.branch.slice(start).filter(entry => entry.customType === "pi-agent-hub-context");
+    assert.equal(updates.length, 1);
+    assert.equal(resumed.latest("pi-agent-hub-context").progress, undefined);
+    assert.deepEqual(resumed.latest("pi-agent-hub-context").attention, attention);
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+test("run goal survives updates and reload; no automatic metadata calls until the run clears", async () => {
+  const cwd = await project();
+  try {
+    const delayed = delayedModel();
+    const runtime = harness(cwd, [], undefined, delayed.call);
+    const tickets = [{ id: "meta-001", state: "running" }];
+    const publish = (r, params) => r.tools.get("set_orchestration").execute("run", params, undefined, undefined, r.ctx);
+    const ask = (r, text) => r.emit("input", { source: "interactive", text });
+    await ask(runtime, "/skill:workflow-orchestrator meta-001");
+    await publish(runtime, { tickets, goal: "Choose a direction" });
+    await ask(runtime, "Continue");
+    runtime.branch.push({ type: "message", message: { role: "user", content: "Continue" } });
+    await runtime.emit("agent_end", { messages: [] });
+    await publish(runtime, { tickets, doing: "Waiting for review" });
+    const resumed = harness(cwd, runtime.branch, "Map Art Epic", delayed.call);
+    await resumed.emit("session_start", { reason: "reload" });
+    await resumed.emit("agent_end", { messages: [] });
+    assert.equal(delayed.calls.length, 0);
+    assert.equal(resumed.latest("workflow-runtime").orchestration.goal, "Choose a direction");
+    await publish(resumed, { tickets, goal: "Build the pilot" });
+    assert.equal(resumed.latest("workflow-runtime").orchestration.goal, "Build the pilot");
+    await assert.rejects(publish(resumed, { tickets, goal: "x".repeat(121) }), /goal/);
+    await publish(resumed, { tickets: [] });
+    await resumed.emit("agent_end", { messages: [] });
+    assert.equal(delayed.calls.length, 1);
+    delayed.calls[0].resolve('{"done":"Built the pilot."}');
+    await settle();
+    await publish(resumed, { tickets });
+    assert.equal(resumed.latest("workflow-runtime").orchestration.goal, undefined);
+    assert.equal(resumed.latest("pi-agent-hub-context").progress, undefined);
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+test("only the worker links a ticket, even while the parent plans it or uses Focus", async () => {
+  const cwd = await project();
+  try {
+    const parent = harness(cwd, [], "Map Art Epic");
+    const call = (tool, params) => parent.tools.get(tool).execute(tool, params, undefined, undefined, parent.ctx);
+    const input = (text) => parent.emit("input", { source: "interactive", text });
+    const ticket = { ticketId: "meta-001" };
+    await call("set_orchestration", { tickets: [{ id: ticket.ticketId, state: "queued" }] });
+    await assert.rejects(call("set_workflow_ticket", ticket), /orchestrat/i);
+    await parent.commands.get("wf-ticket").handler(ticket.ticketId, parent.ctx);
+    assert.equal(parent.operations.at(-1).level, "warning");
+    await input("/skill:focus meta-001");
+    assert.ok(parent.latest("workflow-runtime").execution);
+    await input("/skill:plan-md meta-001");
+    assert.equal(parent.latest("workflow-runtime").activeStep, "plan-md");
+    assert.equal(await parent.emit("before_agent_start", { systemPrompt: "base" }), undefined);
+    assert.equal(parent.planWidget, undefined);
+    assert.equal(parent.name, "Map Art Epic");
+    assert.ok(parent.branch.every(entry => !entry.data?.ticketId && !entry.data?.ticket));
+
+    const worker = harness(cwd);
+    await worker.tools.get("set_workflow_ticket").execute("t", ticket, undefined, undefined, worker.ctx);
+    assert.equal(worker.name, "Metadata redesign");
+    assert.equal(worker.latest("pi-agent-hub-context").ticket.id, ticket.ticketId);
+    await call("set_orchestration", { tickets: [] });
+    assert.equal(parent.latest("workflow-runtime").ticketId, undefined);
+    await call("set_workflow_ticket", ticket);
+    assert.equal(parent.name, worker.name);
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+test("kickoff and reload release a previous ticket and binding without losing the run or blocker", async () => {
+  const { cwd, worktree, recordPath, readBinding } = await boundProject();
+  try {
+    const parent = harness(cwd, [], undefined, undefined, readBinding);
+    const call = (tool, params) => parent.tools.get(tool).execute(tool, params, undefined, undefined, parent.ctx);
+    await call("set_workflow_ticket", { ticketId: "meta-001", worktreeRecord: recordPath });
+    await call("set_workflow_step", { stepId: "execute" });
+    await call("start_focus", {});
+    const linked = parent.latest("pi-agent-hub-context");
+    const run = { goal: "Choose a direction", tickets: [{ id: "meta-001", state: "parked", note: "Which map?" }] };
+    await call("set_orchestration", run);
+    const workflow = parent.latest("workflow-runtime");
+    const context = parent.latest("pi-agent-hub-context");
+    assert.ok(workflow.execution);
+    assert.equal(workflow.ticketId, undefined);
+    assert.equal(workflow.worktreeRecord, undefined);
+    assert.equal(context.ticket, undefined);
+    assert.equal(context.worktree.cleared, true);
+    assert.equal(context.attention.kind, "blocked");
+    assert.equal(parent.planWidget, undefined);
+
+    // Older runs published both a ticket link and a run. Restore only the run.
+    parent.branch.push(
+      { type: "custom", customType: "workflow-runtime", data: { ...workflow, ticketId: "meta-001", worktreeRecord: recordPath } },
+      { type: "custom", customType: "pi-agent-hub-context", data: { ...linked, attention: context.attention } },
+    );
+    const resumed = harness(cwd, parent.branch, parent.name, undefined, () => assert.fail("read stale binding"));
+    await resumed.emit("session_start", { reason: "reload" });
+    assert.equal(resumed.latest("workflow-runtime").ticketId, undefined);
+    assert.equal(resumed.latest("workflow-runtime").worktreeRecord, undefined);
+    assert.deepEqual(resumed.latest("workflow-runtime").orchestration, workflow.orchestration);
+    assert.equal(resumed.latest("pi-agent-hub-context").ticket, undefined);
+    assert.equal(resumed.latest("pi-agent-hub-context").worktree.cleared, true);
+    assert.deepEqual(resumed.latest("pi-agent-hub-context").attention, context.attention);
+    await resumed.tools.get("set_session_name").execute("name", { name: "Map Art Epic" }, undefined, undefined, resumed.ctx);
+    await resumed.tools.get("set_orchestration").execute("clear", { tickets: [] }, undefined, undefined, resumed.ctx);
+    const ended = harness(cwd, resumed.branch, resumed.name);
+    await ended.emit("session_start", { reason: "resume" });
+    assert.equal(ended.name, "Map Art Epic");
+    assert.equal(ended.latest("pi-agent-hub-context").ticket, undefined);
+    assert.equal(ended.latest("workflow-runtime").ticketId, undefined);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+    await rm(worktree, { recursive: true, force: true });
+  }
+});
+
 test("set_orchestration publishes a lens-only entry once the parent's step completes", async () => {
   const cwd = await project();
   try {
@@ -2699,8 +2842,9 @@ test("set_orchestration publishes a lens-only entry once the parent's step compl
     assert.equal(reloaded.latest("workflow-runtime").heldStep, "plan-md");
     assert.equal(reloaded.latest("workflow-runtime").lens.doing, "Running 1 ticket");
     // A new planning step wins again without clearing the snapshot.
-    await reloaded.emit("input", { source: "interactive", text: "/skill:plan-md other-001" });
+    await reloaded.tools.get("set_workflow_step").execute("plan", { stepId: "plan-md" }, undefined, undefined, reloaded.ctx);
     assert.equal(reloaded.latest("workflow-runtime").activeStep, "plan-md");
+    assert.equal(reloaded.latest("workflow-runtime").ticketId, undefined);
     assert.equal(reloaded.latest("workflow-runtime").lens.doing, "Inspecting code");
     assert.equal(reloaded.latest("workflow-runtime").orchestration.tickets.length, 2);
     await reloaded.tools.get("set_workflow_activity").execute("a", { activityId: "plan-ready" }, undefined, undefined, reloaded.ctx);

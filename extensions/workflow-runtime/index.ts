@@ -45,6 +45,7 @@ import {
 	MAX_HAND_OFF_TITLE,
 	NAMING_PROMPT,
 	PROGRESS_PROMPT,
+	TICKET_PROGRESS_PROMPT,
 	contextSnapshot,
 	effectiveProjectCwd,
 	handOffAttention,
@@ -510,6 +511,21 @@ export default function workflowRuntime(
 		return startWorkflowStep(base, step, source);
 	};
 
+	const clearTicketContext = () => {
+		ticketContext = undefined;
+		ticketName = undefined;
+		currentProgress = undefined;
+		progressTicketId = undefined;
+		if (worktreeLifecycle && !worktreeLifecycle.cleared) worktreeLifecycle = clearedWorktreeSnapshot(worktreeLifecycle);
+	};
+
+	// Kickoff and restore share the same boundary. Focus and the parent's own Plan step belong to the run.
+	const orchestratorState = (base: WorkflowState): WorkflowState => {
+		clearTicketContext();
+		if (!base.ticketId && !base.worktreeRecord) return base;
+		return { ...unlinkWorkflowTicketState(base), execution: base.execution };
+	};
+
 	const clearTaskState = (
 		ctx: ExtensionContext,
 		mode: "ticket" | "full",
@@ -525,16 +541,12 @@ export default function workflowRuntime(
 		lastMetadataWarning = undefined;
 		recoveryPending = false;
 		deferredWorkflowInputs = [];
-		currentProgress = undefined;
+		clearTicketContext();
 		automaticNamingStarted = false;
 		lastAdvanceShortcutAt = 0;
-		ticketContext = undefined;
-		ticketName = undefined;
 		const stopped = baseState.execution ? transition(baseState, { type: "end-focus" }).state : baseState;
 		const nextState = mode === "ticket" ? unlinkWorkflowTicketState(stopped, "command") : {};
 		currentAttention = parkedAttention(nextState.orchestration);
-		// Both modes drop the worktree binding.
-		if (worktreeLifecycle && !worktreeLifecycle.cleared) worktreeLifecycle = clearedWorktreeSnapshot(worktreeLifecycle);
 		publishContext(currentAttention);
 		state = setState(pi, ctx, nextState);
 		return state;
@@ -717,7 +729,7 @@ export default function workflowRuntime(
 				const source = ticketNamingInput(ticketContext, recentTranscript(ctx.sessionManager.getBranch() as TranscriptEntry[]));
 				const initialName = pi.getSessionName();
 				const title = await callMetadata(ctx, "session name", NAMING_PROMPT, source, 64, sanitizeSessionName);
-				if (title && requestGeneration === generation && pi.getSessionName() === initialName) {
+				if (title && !state.orchestration && requestGeneration === generation && pi.getSessionName() === initialName) {
 					ticketName = title;
 					pi.setSessionName(title);
 					nameApplied = true;
@@ -732,23 +744,14 @@ export default function workflowRuntime(
 		} else if (rename) {
 			ticketName = ticketId;
 			pi.setSessionName(ticketName);
-			const source = ticketNamingInput(ticketContext, recentTranscript(ctx.sessionManager.getBranch() as TranscriptEntry[]));
-			const initialName = pi.getSessionName();
-			const applyGeneratedName = async () => {
-				const title = await callMetadata(ctx, "session name", NAMING_PROMPT, source, 64, sanitizeSessionName);
-				if (requestGeneration !== generation || pi.getSessionName() !== initialName) return false;
-				ticketName = title ?? ticketId;
-				pi.setSessionName(ticketName);
-				return true;
-			};
-			void applyGeneratedName();
+			nameApplied = true;
 		}
 		await refreshPlan(ctx, publish);
 		return nameApplied;
 	};
 
 	const generateName = async (ctx: ExtensionContext, source: string, explicit: boolean) => {
-		if (!metadataEnabled || !source || (!explicit && automaticNamingStarted)) return false;
+		if (state.orchestration || !metadataEnabled || !source || (!explicit && automaticNamingStarted)) return false;
 		if (!explicit) automaticNamingStarted = true;
 		const requestGeneration = explicit ? ++generation : generation;
 		const initialName = pi.getSessionName();
@@ -760,17 +763,18 @@ export default function workflowRuntime(
 	};
 
 	const noteProgress = async (ctx: ExtensionContext) => {
-		if (!metadataEnabled || progressPending || process.env.PI_TMUX_SUBAGENTS_JOB_ID) return;
+		if (state.orchestration || !metadataEnabled || progressPending || process.env.PI_TMUX_SUBAGENTS_JOB_ID) return;
 		const transcript = recentTranscript(ctx.sessionManager.getBranch() as TranscriptEntry[]);
 		const source = ticketContext ? ticketNamingInput(ticketContext, transcript) : transcript;
 		if (!source) return;
-		const input = `Previous goal: ${JSON.stringify(currentProgress?.goal ?? "")}\n\n${source}`;
+		const ticketId = ticketContext?.id;
+		const prompt = ticketId ? TICKET_PROGRESS_PROMPT : PROGRESS_PROMPT;
+		const input = ticketId ? source : `Previous goal: ${JSON.stringify(currentProgress?.goal ?? "")}\n\n${source}`;
 		const noteTurn = turn;
 		const requestGeneration = generation;
-		const ticketId = ticketContext?.id;
 		progressPending = true;
 		try {
-			const note = await callMetadata(ctx, "progress note", PROGRESS_PROMPT, input, 128, parseProgressNote);
+			const note = await callMetadata(ctx, "progress note", prompt, input, 128, (raw) => parseProgressNote(raw, !ticketId));
 			if (!note || requestGeneration !== generation) return;
 			// A note that lands after the next turn started cannot say what that turn does next.
 			const fresh = noteTurn === turn ? note : withoutNext(note);
@@ -802,11 +806,27 @@ export default function workflowRuntime(
 		return box;
 	});
 
+	const linkTicket = async (ctx: ExtensionContext, ticketId: string, recordPath: string | undefined, source: "command" | "tool") => {
+		if (state.orchestration) return "Orchestrators manage the run. Link the ticket in its worker session instead.";
+		if (recordPath) {
+			const validationGeneration = generation;
+			const { worktreeRecord, ticketId: priorTicket } = state;
+			const binding = await readBinding(recordPath, ticketId);
+			if (validationGeneration !== generation || worktreeRecord !== state.worktreeRecord || priorTicket !== state.ticketId) {
+				return "Workflow changed while the worktree binding was being validated; the binding was not applied.";
+			}
+			if (!binding) return "The worktree record is missing, invalid, or belongs to another ticket.";
+		}
+		state = setState(pi, ctx, { ...setWorkflowTicketState(state, ticketId, source), ...(recordPath ? { worktreeRecord: recordPath } : {}) });
+		if (recordPath || ticketContext?.id !== ticketId) await selectTicket(ctx, ticketId);
+	};
+
 	pi.registerCommand("wf-ticket", {
 		description: "Set or clear the active workflow ticket",
 		handler: async (args, ctx) => {
 			const rawArg = (args ?? "").trim();
 			if (rawArg === "clear") {
+				if (state.orchestration) return ctx.ui.notify("The orchestrator has no linked ticket.", "info");
 				clearTaskState(ctx, "ticket");
 				ctx.ui.notify("Workflow ticket cleared. Workflow progress is retained.", "info");
 				return;
@@ -817,22 +837,8 @@ export default function workflowRuntime(
 				ctx.ui.notify("Usage: /wf-ticket <ticket-id> [absolute-worktree-record] | clear", "warning");
 				return;
 			}
-			if (recordPath) {
-				const validationGeneration = generation;
-				const priorBinding = state.worktreeRecord;
-				const priorTicket = state.ticketId;
-				const binding = await readBinding(recordPath, ticketId);
-				if (validationGeneration !== generation || priorBinding !== state.worktreeRecord || priorTicket !== state.ticketId) {
-					ctx.ui.notify("Workflow changed while the worktree binding was being validated; the binding was not applied.", "warning");
-					return;
-				}
-				if (!binding) {
-					ctx.ui.notify("The worktree record is missing, invalid, or belongs to another ticket.", "warning");
-					return;
-				}
-			}
-			state = setState(pi, ctx, { ...setWorkflowTicketState(state, ticketId, "command"), ...(recordPath ? { worktreeRecord: recordPath } : {}) });
-			if (recordPath || ticketContext?.id !== ticketId) await selectTicket(ctx, ticketId);
+			const error = await linkTicket(ctx, ticketId, recordPath, "command");
+			if (error) return ctx.ui.notify(error, "warning");
 			ctx.ui.notify(`Workflow ticket set to ${ticketId}.`, "info");
 		},
 	});
@@ -880,6 +886,7 @@ export default function workflowRuntime(
 	pi.registerCommand("session-name-refresh", {
 		description: "Refresh the native Pi session name",
 		handler: async (_args, ctx) => {
+			if (state.orchestration) return ctx.ui.notify("Use /name to name the run.", "info");
 			if (ticketContext) {
 				const ticketId = ticketContext.id;
 				const ok = await selectTicket(ctx, ticketId, true, currentAttention, true);
@@ -925,7 +932,7 @@ export default function workflowRuntime(
 	pi.registerTool({
 		name: "set_workflow_step",
 		label: "Set Workflow Step",
-		description: "Set the active workflow step and indicator without invoking its skill. Allows direct and backward changes; the current step is a no-op.",
+		description: "Set the active workflow step and indicator without invoking its skill. Allows direct and backward changes. Repeating a step only restarts a completed Plan during orchestration.",
 		promptSnippet: "Set the workflow indicator before starting an authorized step",
 		promptGuidelines: [
 			"Use set_workflow_step before starting a user-authorized workflow step, including explicitly requested chains. Read and follow that step's skill; reading it alone does not update the indicator.",
@@ -933,7 +940,8 @@ export default function workflowRuntime(
 		],
 		parameters: Type.Object({ stepId: StringEnum(WORKFLOW_DEFINITION.map((step) => step.id)) }),
 		async execute(_id, params, _signal, _update, ctx) {
-			if (state.activeStep !== params.stepId) {
+			const nextPlan = state.orchestration && params.stepId === "plan-md" && state.currentStepComplete;
+			if (state.activeStep !== params.stepId || nextPlan) {
 				generation += 1;
 				recoveryPending = false;
 				const interrupted = state.execution
@@ -970,7 +978,7 @@ export default function workflowRuntime(
 		description: "Set the active workflow ticket shown in the Pi workflow rail.",
 		promptSnippet: "Set the active workflow ticket for the current workflow session",
 		promptGuidelines: [
-			"Use set_workflow_ticket when the user asks to switch the active workflow ticket or the current ticket is explicitly identified.",
+			"Use set_workflow_ticket for this session's own ticket. Orchestrators use set_orchestration instead, including during planning.",
 		],
 		parameters: Type.Object({
 			ticketId: Type.String({ description: "Ticket id like engine-003" }),
@@ -979,16 +987,8 @@ export default function workflowRuntime(
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const ticketId = parseTicketArg(params.ticketId);
 			if (!ticketId) throw new Error("Invalid ticket id. Use format like engine-003.");
-			if (params.worktreeRecord) {
-				const validationGeneration = generation;
-				const priorBinding = state.worktreeRecord;
-				const priorTicket = state.ticketId;
-				const binding = await readBinding(params.worktreeRecord, ticketId);
-				if (validationGeneration !== generation || priorBinding !== state.worktreeRecord || priorTicket !== state.ticketId) throw new Error("Workflow changed while the worktree binding was being validated; the binding was not applied.");
-				if (!binding) throw new Error("The worktree record is missing, invalid, or belongs to another ticket.");
-			}
-			state = setState(pi, ctx, { ...setWorkflowTicketState(state, ticketId, "tool"), ...(params.worktreeRecord ? { worktreeRecord: params.worktreeRecord } : {}) });
-			if (params.worktreeRecord || ticketContext?.id !== ticketId) await selectTicket(ctx, ticketId);
+			const error = await linkTicket(ctx, ticketId, params.worktreeRecord, "tool");
+			if (error) throw new Error(error);
 			return {
 				content: [{ type: "text", text: `Workflow ticket set to ${ticketId}.` }],
 				details: { ticketId },
@@ -1146,14 +1146,16 @@ export default function workflowRuntime(
 	pi.registerTool({
 		name: "set_orchestration",
 		label: "Set Orchestration",
-		description: "Publish the orchestrator's run as the session card lens: what it is doing and each ticket's state, step, accepted gates, parked question and commit. Each call replaces the whole snapshot; an empty ticket list clears it.",
+		description: "Publish the run goal, current activity and ticket states. The goal carries forward until changed. An empty ticket list clears the run.",
 		promptSnippet: "Publish the orchestrated tickets' states on the session card",
 		promptGuidelines: [
-			"Call set_orchestration only while orchestrating ticket subagents: at kickoff and after each gate, launch, park, and merge. Send every ticket each time.",
+			"Call set_orchestration only while orchestrating ticket subagents: before planning and after each gate, launch, park, and merge. Send every ticket each time.",
+			"At kickoff, set goal to the intended outcome of the whole run. Update goal only when scope changes. Use doing for current activity.",
 			"Set gates to the number of phase gates you accepted for that ticket. A parked ticket's note is its question; it raises a blocked request until the ticket leaves parked.",
 			"Set a running ticket's blocker only while something outside the ticket holds it back, and prState once the pull request exists.",
 		],
 		parameters: Type.Object({
+			goal: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: "Outcome of the whole run, retained across updates" })),
 			doing: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: "What the orchestrator is doing now" })),
 			tickets: Type.Array(Type.Object({
 				id: Type.String({ description: "Ticket id like engine-003" }),
@@ -1178,13 +1180,15 @@ export default function workflowRuntime(
 				const title = (await readTicketContext(ticket.repoRoot ?? root, ticket.id))?.title ?? ticket.fallbackTitle;
 				return title ? { ...ticket, title } : ticket;
 			})) };
-			const { orchestration: _previous, ...rest } = state;
-			state = setState(pi, ctx, orchestration ? { ...rest, orchestration } : rest);
+			const kickoff = orchestration && !state.orchestration;
+			if (kickoff) generation += 1; // Cancel ticket reads and metadata requests started before kickoff.
+			const base = kickoff ? orchestratorState(state) : state;
+			state = setState(pi, ctx, { ...base, orchestration });
 			// A newer question or handoff keeps priority; the parked request returns once it clears.
 			if (!currentAttention || (before && currentAttention.requestId === before.requestId)) {
 				currentAttention = parkedAttention(orchestration);
-				publishContext(currentAttention);
 			}
+			publishContext(currentAttention);
 			const count = orchestration?.tickets.length ?? 0;
 			return { content: [{ type: "text", text: count ? `Orchestration published: ${count} ticket${count === 1 ? "" : "s"}.` : "Orchestration cleared." }], details: { orchestration } };
 		},
@@ -1250,7 +1254,7 @@ export default function workflowRuntime(
 			const result = transition(state, {
 				type: "activate-focus",
 				scope,
-				ticketId: extractSkillTicket(text) ?? ticketIdFrom(text),
+				ticketId: state.orchestration ? undefined : extractSkillTicket(text) ?? ticketIdFrom(text),
 				runId: newRunId(),
 			});
 			state = setState(pi, ctx, { ...result.state, source: "input" });
@@ -1266,7 +1270,7 @@ export default function workflowRuntime(
 			const interrupted = state.execution
 				? transition(state, { type: "end-focus" })
 				: { state, effects: [] as RuntimeEffect[] };
-			const selectedTicket = extractSkillTicket(text) ?? state.ticketId;
+			const selectedTicket = state.orchestration ? undefined : extractSkillTicket(text) ?? state.ticketId;
 			state = setState(pi, ctx, startStep(setWorkflowTicketState(interrupted.state, selectedTicket, "input"), stepName, "input"));
 			if (selectedTicket && selectedTicket !== ticketContext?.id) await selectTicket(ctx, selectedTicket);
 			else if (!selectedTicket && !pi.getSessionName()) void generateName(ctx, normalizeText(text, 1_500) ?? "", false);
@@ -1275,7 +1279,7 @@ export default function workflowRuntime(
 			return { action: "continue" as const };
 		}
 
-		if (!pi.getSessionName() && !ticketContext) void generateName(ctx, normalizeText(text, 1_500) ?? "", false);
+		if (!pi.getSessionName() && !ticketContext && skillName !== "workflow-orchestrator") void generateName(ctx, normalizeText(text, 1_500) ?? "", false);
 
 		if (state.execution) {
 			const recovery = recoverFocus(recoveryPending, {
@@ -1491,16 +1495,16 @@ export default function workflowRuntime(
 		const branchContext = findLatestContext(branch);
 		const restoredContext = startsEmpty ? undefined : branchContext;
 		worktreeLifecycle = compactForkStartup || event.reason === "fork" ? branchContext?.worktree : restoredContext?.worktree;
+		const latest: RestoredState = event.reason === "new" ? { state: {} } : findLatestState(branch);
 		currentProgress = restoredContext?.progress;
 		progressTicketId = restoredContext?.ticket?.id;
 		lastPublishedContext = branchContext ? JSON.stringify({ ...branchContext, updatedAt: 0 }) : "";
 		const restoredRequestQuestion = restoredContext?.attention?.kind === "question" && restoredContext.attention.requestId !== undefined;
 		currentAttention = restoredRequestQuestion ? undefined : restoredContext?.attention;
-		if (restoredRequestQuestion) {
+		if (restoredRequestQuestion && !latest.state.orchestration) {
 			ticketContext = restoredContext?.ticket;
-			publishContext();
+			publishContext(currentAttention);
 		}
-		const latest: RestoredState = event.reason === "new" ? { state: {} } : findLatestState(branch);
 		// Like request-backed question attention, an open question cannot survive the process boundary.
 		const staleWaiting = latest.state.stepFacts?.questions?.waiting !== undefined;
 		const restored = staleWaiting
@@ -1530,7 +1534,7 @@ export default function workflowRuntime(
 			return;
 		}
 		// A restored session publishes once, after the plan file is read, and only what differs from the latest entry.
-		state = setState(pi, ctx, result.state, false);
+		state = setState(pi, ctx, result.state.orchestration ? orchestratorState(result.state) : result.state, false);
 		const run = ++restoreRun;
 		const restoredTicketId = state.ticketId;
 		const leaf = branch.at(-1);
@@ -1538,13 +1542,13 @@ export default function workflowRuntime(
 		const abandoned = () => run !== restoreRun || state.ticketId !== restoredTicketId
 			|| (leaf !== undefined && !ctx.sessionManager.getBranch().includes(leaf));
 		currentAttention ??= parkedAttention(state.orchestration);
-		const ticketId = state.ticketId ?? restoredContext?.ticket?.id;
+		const ticketId = state.orchestration ? undefined : state.ticketId ?? restoredContext?.ticket?.id;
 		if (ticketId) {
 			const readGeneration = generation + 1;
 			await selectTicket(ctx, ticketId, false, currentAttention, false, false);
 			// Other input may have canceled that read; a canceled read is not a missing plan. refreshPlan cancels nothing newer.
 			if (readGeneration !== generation && restoredTicketId) while (!abandoned() && !(await refreshPlan(ctx, false)));
-		} else if (currentAttention) publishContext(currentAttention);
+		} else if (state.orchestration || currentAttention) publishContext(currentAttention);
 		if (abandoned()) return;
 		// A Focus run started during the read is not the one the boundary stopped.
 		if (!state.execution) applyEffects(pi, ctx, () => state, result.effects, continuationQueue);

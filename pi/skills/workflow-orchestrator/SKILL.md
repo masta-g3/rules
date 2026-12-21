@@ -22,7 +22,9 @@ Launch each child with `allowNestedSubagents: true` and `nestedAgentAllowlist: [
 
 ## Card
 
-Keep the session card current with `set_orchestration`. Call it at kickoff and after each gate, launch, park, and merge. Send every ticket each time. On first publication, set `repoRoot` to the absolute directory containing that ticket's `agent-work/features.yaml` if it differs from the primary project. Use `fallbackTitle` only for work without a backlog title. Both fields carry forward by ticket ID.
+The parent owns the run. Only workers link tickets, even for a one-ticket run.
+
+Before planning, call `set_orchestration` with all tickets and the agreed `goal` for the whole run. Then use `set_session_name` if the session name does not describe the run. Send every ticket again after each gate, launch, park, and merge. Repeat `goal` only if the scope changes. On first publication, set `repoRoot` to the absolute directory containing that ticket's `agent-work/features.yaml` if it differs from the primary project. Use `fallbackTitle` only for work without a backlog title. Both fields carry forward by ticket ID.
 
 - `doing`: what the parent does now, such as `Running 2 tickets; next gate web-013 review`.
 - Per ticket: `id`, `state` (`queued`, `running`, `gated` while you check its gate, `parked`, `committed`), `step` (the child's current phase), `gates` (phase gates you accepted for it), `commit` (short hash once merged), `note` (for a parked ticket, its question), and `blocker` (while something outside the ticket holds a running ticket back, such as a flaky test; omit once it clears).
@@ -76,7 +78,7 @@ Never run two writable children in one checkout. Do not merge into the PR target
 Send pointers, not restated context:
 
 - ticket ID, phase skill path, plan path, and epic doc path if any (the integration worktree copy);
-- worktree path and branch, and "do not touch other checkouts";
+- worktree path and branch, and "do not touch other checkouts". At launch, tell the worker to link its ticket with `set_workflow_ticket`. For a Rules-owned worktree, include the exact `worktreeRecord` path;
 - "Run ONLY the <phase> step. End with the skill's final label.";
 - for `commit` with multiple tickets: "Archive the plan, update the ticket, and commit to the ticket branch only. Do not push, open a PR, or clean up the worktree; the parent owns integration and closeout. Return COMMITTED FOR INTEGRATION with the commit hash instead of the commit skill's completion label.";
 

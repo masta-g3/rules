@@ -146,7 +146,7 @@ export type OrchestrationTicket = {
 	// Stable for one parked episode, so a dismissed request cannot hide a later park.
 	requestId?: string;
 };
-export type WorkflowOrchestration = { doing?: string; tickets: OrchestrationTicket[]; pr?: string; prState?: (typeof ORCHESTRATION_PR_STATES)[number] };
+export type WorkflowOrchestration = { goal?: string; doing?: string; tickets: OrchestrationTicket[]; pr?: string; prState?: (typeof ORCHESTRATION_PR_STATES)[number] };
 
 const LENS_ITEMS = 12;
 
@@ -296,7 +296,7 @@ function boundedField(value: unknown, max: number, name: string): string | undef
 /** Validates one set_orchestration call; an empty ticket list clears the snapshot. */
 export function setOrchestration(
 	previous: WorkflowOrchestration | undefined,
-	input: { doing?: unknown; tickets: readonly Record<string, unknown>[]; pr?: unknown; prState?: unknown },
+	input: { goal?: unknown; doing?: unknown; tickets: readonly Record<string, unknown>[]; pr?: unknown; prState?: unknown },
 	requestSeed: string,
 	now = Date.now(),
 ): WorkflowOrchestration | undefined {
@@ -342,12 +342,13 @@ export function setOrchestration(
 			...(requestId ? { requestId } : {}),
 		};
 	});
+	const goal = boundedField(input.goal, MAX_ORCHESTRATION_TEXT, "goal") ?? previous?.goal;
 	const doing = boundedField(input.doing, MAX_ORCHESTRATION_TEXT, "doing");
 	const pr = boundedField(input.pr, MAX_ORCHESTRATION_TEXT, "pr");
 	if (input.prState !== undefined && !(ORCHESTRATION_PR_STATES as readonly unknown[]).includes(input.prState)) throw new Error(`prState must be one of ${ORCHESTRATION_PR_STATES.join(", ")}.`);
 	if (input.prState !== undefined && !pr) throw new Error("prState needs a pr.");
 	const prState = input.prState as WorkflowOrchestration["prState"];
-	return { ...(doing ? { doing } : {}), tickets, ...(pr ? { pr } : {}), ...(prState ? { prState } : {}) };
+	return { ...(goal ? { goal } : {}), ...(doing ? { doing } : {}), tickets, ...(pr ? { pr } : {}), ...(prState ? { prState } : {}) };
 }
 
 /** The first parked ticket with a note, as the orchestrator's blocked request. */
