@@ -16,7 +16,7 @@ When the tools are available:
 - Before starting, call `set_workflow_step` with `stepId: "plan-md"`. Changing the indicator does not authorize additional work.
 - If this session owns the ticket, call `set_workflow_ticket` with its ID and, for a Rules-owned worktree, the exact `worktreeRecord`. An orchestrator plans in the ticket checkout but leaves the link to the worker.
 - The initial activity is `inspecting-code`; `ask_user_question` publishes `clarifying-requirements`. Do not duplicate these signals.
-- Call `set_workflow_activity` with `writing-plan` before drafting, `updating-plan` before critic-driven edits, and `plan-ready` before the successful report.
+- Call `set_workflow_activity` with `writing-plan` before drafting, `updating-plan` before critic-driven edits, and `plan-ready` before the successful report. When it returns checklist counts, compare them with the plan and correct any missing or clipped tasks.
 - Launch `plan-critic` through `tmux_subagent`; Pi publishes `reviewing-plan` and increments the pass count. Only for a non-tmux launch, publish `reviewing-plan` manually before each pass. Never do both.
 
 #### Worktree tooling
@@ -76,7 +76,7 @@ Include a context-files section:
 
 5. If UI work, include a design direction section. Brainstorm with the `frontend-designer` subagent if available. Specify theme tokens, typography, and color choices centrally — no scattered magic values.
 
-6. Under `## Implementation Phases`, divide work into incremental test-first phases (foundation → core → polish). Use `### Phase <number>: <short title>` headings, with actionable `[ ]` checkboxes directly under each phase, including its final verification. Keep each title to one or two words: a dashboard can show it as the phase's step label. Write/update the failing test first, make the smallest passing change, then refactor. The `execute` skill marks completed actions with `[x]`. Move deferred work to `Discovered Work` or rewrite it as a plain note; do not leave it as an unchecked actionable item.
+6. Under `## Implementation Phases`, divide work into incremental test-first phases (foundation → core → polish). Use `### Phase <number>: <short title>` headings with one or two words for the title. Under each phase write `- [ ]` followed by one short, verifiable action (100 characters at most), including a separate final check. Put commands, examples and details on indented lines below the checkbox. Write/update the failing test first, make the smallest passing change, then refactor. The `execute` skill marks completed actions with `[x]`. Move deferred work to `Discovered Work` or rewrite it as a plain note; do not leave it as an unchecked actionable item.
 
 7. Include `## Acceptance Criteria`: a checklist of outcomes, not tasks, that must be true for the work to be complete, derived only from user-confirmed requirements and constraints. Map each criterion to a test or executable check in the relevant implementation phase. Test through the highest existing seam, such as a public API, command, or UI flow, and use as few seams as possible. Code inspection may inform verification, but must not change the agreed outcome.
    - Verify behavior with realistic inputs and edge cases. Check affected workflows end-to-end for side effects, with the smallest necessary impact area.

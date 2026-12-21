@@ -286,7 +286,7 @@ function activityLens(state: WorkflowState, step: StepName): WorkflowLens | unde
 const TICKET_ID = /^[a-z][a-z0-9-]*-\d{3}$/i;
 const SHORT_HASH = /^[0-9a-f]{7,12}$/i;
 
-function boundedField(value: unknown, max: number, name: string): string | undefined {
+export function boundedField(value: unknown, max: number, name: string): string | undefined {
 	if (value === undefined) return undefined;
 	const text = normalizeText(value, max + 1);
 	if (!text || [...text].length > max) throw new Error(`${name} must be 1–${max} characters.`);

@@ -5,6 +5,7 @@ import { Box, Spacer, Text, truncateToWidth, visibleWidth } from "@earendil-work
 import { basename } from "node:path";
 import { Type } from "typebox";
 import {
+	boundedField,
 	completeWorkflow,
 	continuationContent,
 	createContinuationQueue,
@@ -43,43 +44,28 @@ import {
 import {
 	CONTEXT_ENTRY_TYPE,
 	MAX_HAND_OFF_TITLE,
-	NAMING_PROMPT,
-	PROGRESS_PROMPT,
-	TICKET_PROGRESS_PROMPT,
+	MAX_GOAL,
 	contextSnapshot,
 	effectiveProjectCwd,
 	handOffAttention,
 	normalizeText,
 	parseContextSnapshot,
-	parseProgressNote,
 	questionAttention,
 	readTicketContext,
-	recentTranscript,
-	sanitizeSessionName,
 	stableRequestId,
-	ticketNamingInput,
 	type PiAgentHubContextV1,
-	type ProgressNote,
 	type SessionAttention,
 	type TicketContext,
-	type TranscriptEntry,
 } from "./session-context.ts";
-import {
-	createSessionModelCall,
-	type MetadataCallResult,
-	type MetadataFailureKind,
-	type SessionModelCall,
-} from "./session-model.ts";
 import { applyPlanWidget } from "./plan-widget.ts";
 import { baselines, closeoutKinds, mergeCommits, newCommits, runsGitCommit, workspaceRepos, type RepoBaseline, type WorkspaceRepo } from "./commit-facts.ts";
-import { readWorkflowPlan } from "./workflow-plan.ts";
+import { planReadback, readWorkflowPlan } from "./workflow-plan.ts";
 import { brokenWorktreeSnapshot, clearedWorktreeSnapshot, projectWorktreeSnapshot, readWorktreeBinding, type WorktreeLifecycleSnapshot } from "./worktree-context.ts";
 import { TodoPanel, TODO_PANEL_OVERLAY_OPTIONS, TODO_PANEL_SHORTCUT } from "./todo-panel.ts";
 
 const ENTRY_TYPE = "workflow-runtime";
 const EVENT_TYPE = "workflow-runtime-event";
 const RESET_ENTRY_TYPE = "workflow-runtime-reset";
-const METADATA_FAILURE_ENTRY_TYPE = "workflow-runtime-metadata-failure";
 const FORK_COMPACT_ENV = "PI_AGENT_HUB_FORK_COMPACT";
 const RESET_CAPABILITY = Symbol.for("pi-agent-hub.workflow-reset.v1");
 const FORK_COMPACT_ATTEMPT = /^[A-Za-z0-9_-]{16,80}$/;
@@ -122,11 +108,6 @@ type RuntimeEventDetails = {
 	state: WorkflowState;
 };
 
-type MetadataIndicatorState = {
-	state: "disabled" | "ready" | "working" | "success" | "failure";
-	failureKind?: MetadataFailureKind | "parse";
-};
-
 let activeTui: TUI | undefined;
 let focusPulseOn = true;
 let focusPulseTimer: ReturnType<typeof setInterval> | undefined;
@@ -144,11 +125,6 @@ function syncFocusPulse(active: boolean): void {
 		focusPulseOn = !focusPulseOn;
 		activeTui?.requestRender();
 	}, FOCUS_PULSE_MS);
-}
-
-function withoutNext<T extends { next?: string }>(note: T): Omit<T, "next"> {
-	const { next: _next, ...rest } = note;
-	return rest;
 }
 
 function isStepName(value: string): value is StepName {
@@ -293,46 +269,31 @@ function renderRail(state: WorkflowState, theme: ExtensionContext["ui"]["theme"]
 	return { full, compact };
 }
 
-function renderMetadataBadge(theme: ExtensionContext["ui"]["theme"], metadata: MetadataIndicatorState): string {
-	if (metadata.state === "disabled") return theme.fg("dim", "◇– meta");
-	if (metadata.state === "working") return theme.fg("accent", "◆ meta");
-	if (metadata.state !== "failure") return theme.fg("dim", "◇ meta");
-	return metadata.failureKind === "authentication"
-		? theme.fg("error", "◇× meta")
-		: theme.fg("warning", "◇! meta");
-}
-
 function renderIndicator(
 	width: number,
 	state: WorkflowState,
-	metadata: MetadataIndicatorState,
 	theme: ExtensionContext["ui"]["theme"],
 ): string {
 	const rail = renderRail(state, theme);
-	const badge = renderMetadataBadge(theme, metadata);
-	if (!rail.full) return truncateToWidth(badge, width);
-
+	if (!rail.full) return "";
 	const ticket = renderTicket(theme, state.ticketId);
-	const suffix = `${theme.fg(TOKENS.rail, " · ")}${badge}`;
-	const full = `${rail.full}${ticket}${suffix}`;
+	const full = `${rail.full}${ticket}`;
 	if (visibleWidth(full) <= width) return full;
 
-	const compact = `${rail.compact}${ticket}${suffix}`;
+	const compact = `${rail.compact}${ticket}`;
 	if (visibleWidth(compact) <= width) return compact;
-
-	const compactWithBadge = `${rail.compact}${suffix}`;
-	if (visibleWidth(compactWithBadge) <= width) return compactWithBadge;
 
 	return truncateToWidth(rail.compact, width);
 }
 
-function applyWidget(ctx: ExtensionContext, state: WorkflowState, metadata: MetadataIndicatorState): void {
+function applyWidget(ctx: ExtensionContext, state: WorkflowState): void {
 	syncFocusPulse(state.execution?.mode === "focus");
+	if (!state.activeStep && !state.execution) return ctx.ui.setWidget(ENTRY_TYPE, undefined);
 	ctx.ui.setWidget(ENTRY_TYPE, (tui, theme) => {
 		activeTui = tui;
 		return {
 			render(width: number): string[] {
-				const line = renderIndicator(width, state, metadata, theme);
+				const line = renderIndicator(width, state, theme);
 				return line ? [line] : [];
 			},
 			invalidate(): void {},
@@ -380,66 +341,10 @@ function applyEffects(
 	}
 }
 
-type MetadataOperation = "session name" | "progress note";
-type MetadataStatus = MetadataIndicatorState & {
-	operation?: MetadataOperation;
-	result?: MetadataCallResult;
-	parsedResult?: string;
-};
-
-const METADATA_STATUS_ID = "session-metadata";
-const MAX_REJECTED_METADATA = 320;
-
-function rejectedMetadataText(raw: string | undefined): string {
-	const text = normalizeText(raw, MAX_REJECTED_METADATA + 1);
-	if (!text) return "(empty response)";
-	const characters = [...text];
-	return characters.length > MAX_REJECTED_METADATA
-		? `${characters.slice(0, MAX_REJECTED_METADATA).join("")}…`
-		: text;
-}
-
-function metadataParseContract(operation?: MetadataOperation): string {
-	return operation === "progress note"
-		? "a JSON object with a non-empty goal, done or next sentence"
-		: "1–3 words, at most 32 characters, using letters, numbers and inner hyphens only";
-}
-
-function metadataFailureNotice(kind: MetadataFailureKind | "parse"): string {
-	if (kind === "authentication") return "Session metadata authentication failed. Run /login openai-codex or /login claude-code.";
-	if (kind === "unsupported") return "Session metadata unavailable. The configured model is unsupported for this account.";
-	if (kind === "timeout") return "Session metadata request timed out. The extension remains active.";
-	if (kind === "parse") return "Session metadata returned an invalid result. Run /session-metadata-status for details.";
-	return "Session metadata request failed. Run /session-metadata-status for details.";
-}
-
-function metadataStatusReport(status: MetadataStatus): string {
-	if (status.state === "disabled") return "Session metadata extension: disabled\nSession naming and progress model calls are off for this session.";
-	if (status.state === "ready") return "Session metadata extension: active\nNo metadata request has run in this session.";
-	if (status.state === "working") return `Session metadata: generating ${status.operation ?? "metadata"}`;
-	const result = status.result;
-	const lines = [
-		`Session metadata: ${status.state === "success" ? "success" : `${status.failureKind ?? "unknown"} failure`}`,
-		status.operation ? `Operation: ${status.operation}` : undefined,
-		result?.model ? `Model: ${result.model}` : undefined,
-		result ? `Latency: ${result.latencyMs} ms` : undefined,
-		status.parsedResult ? `Parsed result: ${status.parsedResult}` : undefined,
-		status.failureKind === "parse" ? `Reason: The model response did not match the ${status.operation ?? "metadata"} contract.` : undefined,
-		status.failureKind === "parse" ? `Expected: ${metadataParseContract(status.operation)}` : undefined,
-		status.failureKind === "parse" ? `Received: ${rejectedMetadataText(result?.text)}` : undefined,
-		status.failureKind === "parse" ? "Action: No user action is required. Retry the operation; persistent failures need a prompt or parser fix." : undefined,
-		result?.failure?.message ? `Error: ${result.failure.message}` : undefined,
-		result?.attempts.length ? `Attempts: ${result.attempts.map((attempt) => `${attempt.model} ${attempt.failure?.kind ?? attempt.outcome} (${attempt.latencyMs} ms)`).join(", ")}` : undefined,
-		result?.skippedModels.length ? `Skipped: ${result.skippedModels.join(", ")}` : undefined,
-	];
-	return lines.filter((line): line is string => Boolean(line)).join("\n");
-}
-
 export default function workflowRuntime(
 	pi: ExtensionAPI,
-	dependencies: { modelCall?: SessionModelCall; readBinding?: typeof readWorktreeBinding } = {},
+	dependencies: { readBinding?: typeof readWorktreeBinding } = {},
 ): void {
-	const modelCall = dependencies.modelCall ?? createSessionModelCall();
 	const readBinding = dependencies.readBinding ?? readWorktreeBinding;
 	const rawForkCompactAttempt = process.env[FORK_COMPACT_ENV];
 	const forkCompactAttempt = rawForkCompactAttempt && FORK_COMPACT_ATTEMPT.test(rawForkCompactAttempt)
@@ -459,13 +364,8 @@ export default function workflowRuntime(
 	let generation = 0;
 	// Changes at each session start and shutdown and at each clear, so a restore still reading is abandoned.
 	let restoreRun = 0;
-	let automaticNamingStarted = false;
 	let currentAttention: SessionAttention | undefined;
-	let currentProgress: ProgressNote | undefined;
-	let progressTicketId: string | undefined;
-	let progressPending = false;
-	// Counts agent turns, so a progress note that lands late cannot predict a turn already running.
-	let turn = 0;
+	let sessionGoal: PiAgentHubContextV1["progress"];
 	const publishWorkflow = (nextState: WorkflowState) => {
 		pi.appendEntry(ENTRY_TYPE, { ...withWorkflowDefinition(nextState), updatedAt: Date.now() });
 	};
@@ -474,19 +374,7 @@ export default function workflowRuntime(
 	const pendingCommitCalls = new Map<string, { run: number; closeout: Array<"archived" | "ticketDone">; repos?: RepoBaseline[] }>();
 	// Changes whenever step facts reset, so late tool completions cannot write into a later step run.
 	let factsRun = 0;
-	let metadataEnabled = true;
-	let metadataStatus: MetadataStatus = { state: "ready" };
-	let settledMetadataStatus = metadataStatus;
-	let metadataEpoch = 0;
-	let metadataRequest = 0;
-	let settledMetadataRequest = 0;
-	let lastMetadataWarning: MetadataFailureKind | "parse" | undefined;
 	const continuationQueue = createContinuationQueue();
-
-	const applyMetadataStatus = (ctx: ExtensionContext) => {
-		if (!ctx.hasUI) return;
-		applyWidget(ctx, state, metadataStatus);
-	};
 
 	const setState = (pi: ExtensionAPI, ctx: ExtensionContext, nextState: WorkflowState, publish = true): WorkflowState => {
 		// A new step run or ticket, or facts that were just cleared, start a new facts run.
@@ -496,7 +384,7 @@ export default function workflowRuntime(
 		}
 		const updated = { ...nextState, updatedAt: Date.now() };
 		if (publish) publishWorkflow(updated);
-		applyWidget(ctx, updated, metadataStatus);
+		applyWidget(ctx, updated);
 		applyPlanWidget(ctx, updated.plan);
 		return updated;
 	};
@@ -514,8 +402,7 @@ export default function workflowRuntime(
 	const clearTicketContext = () => {
 		ticketContext = undefined;
 		ticketName = undefined;
-		currentProgress = undefined;
-		progressTicketId = undefined;
+		sessionGoal = undefined;
 		if (worktreeLifecycle && !worktreeLifecycle.cleared) worktreeLifecycle = clearedWorktreeSnapshot(worktreeLifecycle);
 	};
 
@@ -533,16 +420,9 @@ export default function workflowRuntime(
 	): WorkflowState => {
 		generation += 1;
 		restoreRun += 1;
-		metadataEpoch += 1;
-		metadataRequest += 1;
-		settledMetadataRequest = metadataRequest;
-		metadataStatus = metadataEnabled ? { state: "ready" } : { state: "disabled" };
-		settledMetadataStatus = metadataStatus;
-		lastMetadataWarning = undefined;
 		recoveryPending = false;
 		deferredWorkflowInputs = [];
 		clearTicketContext();
-		automaticNamingStarted = false;
 		lastAdvanceShortcutAt = 0;
 		const stopped = baseState.execution ? transition(baseState, { type: "end-focus" }).state : baseState;
 		const nextState = mode === "ticket" ? unlinkWorkflowTicketState(stopped, "command") : {};
@@ -552,97 +432,8 @@ export default function workflowRuntime(
 		return state;
 	};
 
-	const rememberMetadataStatus = (requestId: number, status: MetadataStatus) => {
-		if (requestId <= settledMetadataRequest) return;
-		settledMetadataRequest = requestId;
-		settledMetadataStatus = status;
-	};
-
-	// Persist failures so they can be scanned from conversation files after the session ends.
-	const recordMetadataFailure = (operation: MetadataOperation, result: MetadataCallResult, kind: string) => {
-		pi.appendEntry(METADATA_FAILURE_ENTRY_TYPE, {
-			operation,
-			kind,
-			...(result.failure ? { message: result.failure.message } : {}),
-			...(kind === "parse" ? { received: rejectedMetadataText(result.text) } : {}),
-			models: result.attempts.length ? result.attempts.map((attempt) => attempt.model) : result.model ? [result.model] : [],
-		});
-	};
-
-	const callMetadata = async <T>(
-		ctx: ExtensionContext,
-		operation: MetadataOperation,
-		systemPrompt: string,
-		input: string,
-		maxTokens: 64 | 128,
-		parse: (raw: string) => T | undefined,
-	): Promise<T | undefined> => {
-		if (!metadataEnabled) return undefined;
-		const requestGeneration = generation;
-		const requestEpoch = metadataEpoch;
-		const requestId = ++metadataRequest;
-		metadataStatus = { state: "working", operation };
-		applyMetadataStatus(ctx);
-		let result: MetadataCallResult;
-		try {
-			result = await modelCall(ctx, systemPrompt, input, maxTokens);
-		} catch (error) {
-			result = {
-				outcome: "failure",
-				latencyMs: 0,
-				failure: { kind: "provider", message: error instanceof Error ? error.message : String(error) },
-				attempts: [],
-				skippedModels: [],
-			};
-		}
-		if (!metadataEnabled || requestEpoch !== metadataEpoch) return undefined;
-		if (requestGeneration !== generation) {
-			if (requestId === metadataRequest) {
-				metadataStatus = settledMetadataStatus;
-				applyMetadataStatus(ctx);
-			}
-			return undefined;
-		}
-		const isLatestRequest = requestId === metadataRequest;
-		if (result.outcome === "failure") {
-			const failureKind = result.failure?.kind ?? "provider";
-			const nextStatus: MetadataStatus = { state: "failure", operation, result, failureKind };
-			rememberMetadataStatus(requestId, nextStatus);
-			recordMetadataFailure(operation, result, failureKind);
-			if (isLatestRequest) {
-				metadataStatus = nextStatus;
-				applyMetadataStatus(ctx);
-				if (lastMetadataWarning !== failureKind) ctx.ui.notify(metadataFailureNotice(failureKind), "warning");
-				lastMetadataWarning = failureKind;
-			}
-			return undefined;
-		}
-		const parsed = parse(result.text ?? "");
-		if (parsed === undefined) {
-			const nextStatus: MetadataStatus = { state: "failure", operation, result, failureKind: "parse" };
-			rememberMetadataStatus(requestId, nextStatus);
-			recordMetadataFailure(operation, result, "parse");
-			if (isLatestRequest) {
-				metadataStatus = nextStatus;
-				applyMetadataStatus(ctx);
-				if (lastMetadataWarning !== "parse") ctx.ui.notify(metadataFailureNotice("parse"), "warning");
-				lastMetadataWarning = "parse";
-			}
-			return undefined;
-		}
-		const parsedResult = typeof parsed === "string" ? parsed : JSON.stringify(parsed);
-		const nextStatus: MetadataStatus = { state: "success", operation, result, parsedResult };
-		rememberMetadataStatus(requestId, nextStatus);
-		if (isLatestRequest) {
-			metadataStatus = nextStatus;
-			lastMetadataWarning = undefined;
-			applyMetadataStatus(ctx);
-		}
-		return parsed;
-	};
-
 	const publishContext = (attention?: SessionAttention) => {
-		const snapshot = contextSnapshot(ticketContext, attention, Date.now(), worktreeLifecycle, currentProgress);
+		const snapshot = contextSnapshot(ticketContext, attention, Date.now(), worktreeLifecycle, sessionGoal);
 		const comparable = JSON.stringify({ ...snapshot, updatedAt: 0 });
 		if (comparable === lastPublishedContext) return;
 		lastPublishedContext = comparable;
@@ -687,7 +478,7 @@ export default function workflowRuntime(
 		applyBindingRead(bindingRead, bindingIssue);
 		const freshTicket = requestedTicket ?? (requestedTicketId ? { id: requestedTicketId } : undefined);
 		if (JSON.stringify(freshTicket) !== JSON.stringify(ticketContext)) {
-			if (freshTicket?.id !== progressTicketId) currentProgress = undefined;
+			if (freshTicket) sessionGoal = undefined;
 			ticketContext = freshTicket;
 			publishContext(currentAttention);
 		}
@@ -699,7 +490,7 @@ export default function workflowRuntime(
 			state = setState(pi, ctx, next, publish && canonicalEntry(withWorkflowDefinition(next)) !== canonicalEntry(withWorkflowDefinition(state)));
 		}
 		else applyPlanWidget(ctx, state.plan);
-		return { ticket: requestedTicket, plan: result.plan };
+		return { ticket: requestedTicket, ...result };
 	};
 
 	const selectTicket = async (
@@ -707,7 +498,6 @@ export default function workflowRuntime(
 		ticketId: string,
 		rename = true,
 		attention?: typeof currentAttention,
-		awaitGeneratedName = false,
 		publish = true,
 	) => {
 		const requestGeneration = ++generation;
@@ -718,26 +508,12 @@ export default function workflowRuntime(
 		applyBindingRead(bindingRead, requestedBinding && !bindingRead.broken && !selectedTicket ? "Bound authored root does not contain the workflow ticket" : undefined);
 		const selected = selectedTicket ?? { id: ticketId };
 		const previousTicketName = ticketContext?.id === ticketId ? ticketName : undefined;
-		if (progressTicketId !== ticketId) currentProgress = undefined;
+		sessionGoal = undefined;
 		ticketContext = selected;
 		ticketName = selected.title ?? previousTicketName ?? (!rename ? pi.getSessionName() : undefined);
 		currentAttention = attention ?? parkedAttention(state.orchestration);
 		publishContext(currentAttention);
 		let nameApplied = false;
-		if (awaitGeneratedName && !selected.title) {
-			if (metadataEnabled) {
-				const source = ticketNamingInput(ticketContext, recentTranscript(ctx.sessionManager.getBranch() as TranscriptEntry[]));
-				const initialName = pi.getSessionName();
-				const title = await callMetadata(ctx, "session name", NAMING_PROMPT, source, 64, sanitizeSessionName);
-				if (title && !state.orchestration && requestGeneration === generation && pi.getSessionName() === initialName) {
-					ticketName = title;
-					pi.setSessionName(title);
-					nameApplied = true;
-				}
-			}
-			await refreshPlan(ctx);
-			return nameApplied;
-		}
 		if (ticketName) {
 			if (pi.getSessionName() !== ticketName) pi.setSessionName(ticketName);
 			nameApplied = true;
@@ -748,42 +524,6 @@ export default function workflowRuntime(
 		}
 		await refreshPlan(ctx, publish);
 		return nameApplied;
-	};
-
-	const generateName = async (ctx: ExtensionContext, source: string, explicit: boolean) => {
-		if (state.orchestration || !metadataEnabled || !source || (!explicit && automaticNamingStarted)) return false;
-		if (!explicit) automaticNamingStarted = true;
-		const requestGeneration = explicit ? ++generation : generation;
-		const initialName = pi.getSessionName();
-		const name = await callMetadata(ctx, "session name", NAMING_PROMPT, source, 64, sanitizeSessionName);
-		if (!name || requestGeneration !== generation || pi.getSessionName() !== initialName) return false;
-		if (explicit) { ticketContext = undefined; ticketName = undefined; currentProgress = undefined; publishContext(); }
-		pi.setSessionName(name);
-		return true;
-	};
-
-	const noteProgress = async (ctx: ExtensionContext) => {
-		if (state.orchestration || !metadataEnabled || progressPending || process.env.PI_TMUX_SUBAGENTS_JOB_ID) return;
-		const transcript = recentTranscript(ctx.sessionManager.getBranch() as TranscriptEntry[]);
-		const source = ticketContext ? ticketNamingInput(ticketContext, transcript) : transcript;
-		if (!source) return;
-		const ticketId = ticketContext?.id;
-		const prompt = ticketId ? TICKET_PROGRESS_PROMPT : PROGRESS_PROMPT;
-		const input = ticketId ? source : `Previous goal: ${JSON.stringify(currentProgress?.goal ?? "")}\n\n${source}`;
-		const noteTurn = turn;
-		const requestGeneration = generation;
-		progressPending = true;
-		try {
-			const note = await callMetadata(ctx, "progress note", prompt, input, 128, (raw) => parseProgressNote(raw, !ticketId));
-			if (!note || requestGeneration !== generation) return;
-			// A note that lands after the next turn started cannot say what that turn does next.
-			const fresh = noteTurn === turn ? note : withoutNext(note);
-			currentProgress = fresh.goal || fresh.done || fresh.next ? { ...fresh, updatedAt: Date.now() } : undefined;
-			progressTicketId = ticketId;
-			publishContext(currentAttention);
-		} finally {
-			progressPending = false;
-		}
 	};
 
 	pi.registerMessageRenderer(EVENT_TYPE, (message, { expanded }, theme) => {
@@ -851,51 +591,13 @@ export default function workflowRuntime(
 		},
 	});
 
-	pi.registerCommand("session-metadata-disable", {
-		description: "Disable session naming and progress model calls",
-		handler: async (_args, ctx) => {
-			if (!metadataEnabled) return ctx.ui.notify("Session metadata is already disabled.", "info");
-			metadataEnabled = false;
-			metadataEpoch += 1;
-			metadataRequest += 1;
-			settledMetadataRequest = metadataRequest;
-			metadataStatus = { state: "disabled" };
-			settledMetadataStatus = metadataStatus;
-			applyMetadataStatus(ctx);
-			ctx.ui.notify("Session metadata disabled for this session.", "info");
-		},
-	});
-
-	pi.registerCommand("session-metadata-enable", {
-		description: "Enable session naming and progress model calls",
-		handler: async (_args, ctx) => {
-			if (metadataEnabled) return ctx.ui.notify("Session metadata is already enabled.", "info");
-			metadataEnabled = true;
-			metadataStatus = { state: "ready" };
-			settledMetadataStatus = metadataStatus;
-			applyMetadataStatus(ctx);
-			ctx.ui.notify("Session metadata enabled for this session.", "info");
-		},
-	});
-
-	pi.registerCommand("session-metadata-status", {
-		description: "Show the latest session metadata model attempt",
-		handler: async (_args, ctx) => ctx.ui.notify(metadataStatusReport(metadataStatus), "info"),
-	});
-
 	pi.registerCommand("session-name-refresh", {
-		description: "Refresh the native Pi session name",
+		description: "Refresh the session name from the linked ticket",
 		handler: async (_args, ctx) => {
-			if (state.orchestration) return ctx.ui.notify("Use /name to name the run.", "info");
-			if (ticketContext) {
-				const ticketId = ticketContext.id;
-				const ok = await selectTicket(ctx, ticketId, true, currentAttention, true);
-				const source = ticketContext?.title ? `from ${ticketId}` : `using ${ticketId} context`;
-				return ctx.ui.notify(ok ? `Session renamed to “${pi.getSessionName()}” ${source}.` : "Could not refresh the session name.", ok ? "info" : "warning");
-			}
-			if (!metadataEnabled) return ctx.ui.notify("Session metadata is disabled. Run /session-metadata-enable first.", "warning");
-			const ok = await generateName(ctx, recentTranscript(ctx.sessionManager.getBranch() as TranscriptEntry[]), true);
-			ctx.ui.notify(ok ? `Session renamed to “${pi.getSessionName()}”.` : "Could not refresh the session name.", ok ? "info" : "warning");
+			if (!ticketContext) return ctx.ui.notify("No linked ticket. Use /name to rename this session.", "info");
+			const ticketId = ticketContext.id;
+			const ok = await selectTicket(ctx, ticketId, true, currentAttention);
+			ctx.ui.notify(ok ? `Session renamed to “${pi.getSessionName()}” from ${ticketId}.` : "Could not refresh the session name.", ok ? "info" : "warning");
 		},
 	});
 
@@ -912,20 +614,30 @@ export default function workflowRuntime(
 	pi.registerTool({
 		name: "set_session_name",
 		label: "Set Session Name",
-		description: "Set the exact native Pi session name. Linked sessions keep their ticket title; run /wf-ticket clear before renaming.",
-		promptSnippet: "Rename the Pi session when its task changes",
+		description: "Name the Pi session and optionally set its intended outcome. A different name without a goal clears the old goal.",
+		promptSnippet: "Name the session and set its optional goal in one call",
 		promptGuidelines: [
-			"The runtime names unnamed sessions from the first request. Call set_session_name when the user asks, when that request was too vague to name the task, or when the task clearly changes, including after a fork or ticket clear. Use 1–3 concrete words in Title Case.",
-			"Do not call set_session_name while a ticket is linked, and do not clear a ticket just to rename.",
+			"Name an unnamed session as soon as the subject is clear, even for a question. Use 1–3 concrete words in Title Case. For substantive work include goal: the intended outcome, not current activity. Preserve user-chosen names.",
+			"Call set_session_name again only on request or a clear change of task or goal, not for follow-ups or progress. Never clear a ticket to rename. Tickets use set_workflow_ticket; orchestrators use set_orchestration instead.",
 		],
-		parameters: Type.Object({ name: Type.String({ minLength: 1 }) }),
+		parameters: Type.Object({
+			name: Type.String({ minLength: 1 }),
+			goal: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_GOAL, description: "Stable outcome for this session, not a goal-mode request" })),
+		}),
 		async execute(_id, params) {
-			if (ticketContext && params.name !== ticketName) {
-				throw new Error(`Session is linked to ${ticketContext.id} and keeps its ticket title. Run /wf-ticket clear before renaming.`);
+			const linked = state.ticketId ?? ticketContext?.id;
+			if (linked && (params.name !== ticketName || params.goal !== undefined)) {
+				throw new Error(`Session is linked to ${linked} and keeps its ticket title and goal.`);
 			}
-			pi.setSessionName(params.name);
-			generation += 1;
-			return { content: [{ type: "text", text: `Session named: ${params.name}` }], details: { name: params.name } };
+			if (state.orchestration && params.goal !== undefined) throw new Error("Set the run goal with set_orchestration.");
+			if (!params.name.trim()) throw new Error("Session name cannot be blank.");
+			const goal = boundedField(params.goal, MAX_GOAL, "goal");
+			const rename = pi.getSessionName() !== params.name;
+			if (rename) pi.setSessionName(params.name);
+			if (goal && goal !== sessionGoal?.goal) sessionGoal = { goal, updatedAt: Date.now() };
+			else if (rename && !goal) sessionGoal = undefined;
+			publishContext(currentAttention);
+			return { content: [{ type: "text", text: `Session named: ${params.name}` }], details: params };
 		},
 	});
 
@@ -967,8 +679,16 @@ export default function workflowRuntime(
 			}), { maxItems: MAX_STEP_ITEMS, description: "Review findings or Reflect candidates with their state; replaces the step's list. Review and Reflect only." })),
 		}),
 		async execute(_id, params, _signal, _update, ctx) {
+			let checklist = "";
+			if (params.activityId === "plan-ready" && state.ticketId) {
+				const read = await refreshPlan(ctx);
+				if (!read) throw new Error("Workflow changed while checking the plan.");
+				checklist = ` ${planReadback(read)}`;
+			}
 			state = setState(pi, ctx, setWorkflowActivity(state, params.activityId, params.items));
-			return { content: [{ type: "text", text: `Workflow activity: ${state.activity!.label}${state.activity!.pass ? ` (pass ${state.activity!.pass})` : ""}.` }], details: { activity: state.activity } };
+			const activity = state.activity!;
+			const text = `Workflow activity: ${activity.label}${activity.pass ? ` (pass ${activity.pass})` : ""}.${checklist}`;
+			return { content: [{ type: "text", text }], details: { activity } };
 		},
 	});
 
@@ -1150,11 +870,12 @@ export default function workflowRuntime(
 		promptSnippet: "Publish the orchestrated tickets' states on the session card",
 		promptGuidelines: [
 			"Call set_orchestration only while orchestrating ticket subagents: before planning and after each gate, launch, park, and merge. Send every ticket each time.",
-			"At kickoff, set goal to the intended outcome of the whole run. Update goal only when scope changes. Use doing for current activity.",
+			"At kickoff, include name if needed and set goal to the whole run’s outcome. Update only on scope changes. Use doing only for the parent’s own work, not waiting or worker status.",
 			"Set gates to the number of phase gates you accepted for that ticket. A parked ticket's note is its question; it raises a blocked request until the ticket leaves parked.",
 			"Set a running ticket's blocker only while something outside the ticket holds it back, and prState once the pull request exists.",
 		],
 		parameters: Type.Object({
+			name: Type.Optional(Type.String({ minLength: 1, description: "Native session name for the whole run" })),
 			goal: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: "Outcome of the whole run, retained across updates" })),
 			doing: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: "What the orchestrator is doing now" })),
 			tickets: Type.Array(Type.Object({
@@ -1172,18 +893,24 @@ export default function workflowRuntime(
 			prState: Type.Optional(StringEnum(ORCHESTRATION_PR_STATES, { description: "The pull request's state, once one exists" })),
 		}),
 		async execute(toolCallId, params, _signal, _onUpdate, ctx) {
-			const before = parkedAttention(state.orchestration);
-			const validated = setOrchestration(state.orchestration, params, toolCallId);
+			const run = restoreRun;
+			const previous = state.orchestration;
+			const before = parkedAttention(previous);
+			const validated = setOrchestration(previous, params, toolCallId);
+			if (params.name !== undefined && !params.name.trim()) throw new Error("Session name cannot be blank.");
+			const initialName = pi.getSessionName();
 			// Each ticket line names its title from the backlog the orchestrator plans from.
 			const root = effectiveProjectCwd(ctx.cwd);
 			const orchestration = validated && { ...validated, tickets: await Promise.all(validated.tickets.map(async (ticket) => {
 				const title = (await readTicketContext(ticket.repoRoot ?? root, ticket.id))?.title ?? ticket.fallbackTitle;
 				return title ? { ...ticket, title } : ticket;
 			})) };
-			const kickoff = orchestration && !state.orchestration;
-			if (kickoff) generation += 1; // Cancel ticket reads and metadata requests started before kickoff.
+			if (run !== restoreRun || previous !== state.orchestration) throw new Error("Workflow changed while reading the run’s tickets.");
+			const kickoff = orchestration && !previous;
+			if (kickoff) generation += 1; // Cancel ticket reads started before kickoff.
 			const base = kickoff ? orchestratorState(state) : state;
 			state = setState(pi, ctx, { ...base, orchestration });
+			if (orchestration && params.name && params.name !== initialName && pi.getSessionName() === initialName) pi.setSessionName(params.name);
 			// A newer question or handoff keeps priority; the parked request returns once it clears.
 			if (!currentAttention || (before && currentAttention.requestId === before.requestId)) {
 				currentAttention = parkedAttention(orchestration);
@@ -1273,13 +1000,10 @@ export default function workflowRuntime(
 			const selectedTicket = state.orchestration ? undefined : extractSkillTicket(text) ?? state.ticketId;
 			state = setState(pi, ctx, startStep(setWorkflowTicketState(interrupted.state, selectedTicket, "input"), stepName, "input"));
 			if (selectedTicket && selectedTicket !== ticketContext?.id) await selectTicket(ctx, selectedTicket);
-			else if (!selectedTicket && !pi.getSessionName()) void generateName(ctx, normalizeText(text, 1_500) ?? "", false);
 			await refreshPlan(ctx);
 			applyEffects(pi, ctx, () => state, interrupted.effects, continuationQueue);
 			return { action: "continue" as const };
 		}
-
-		if (!pi.getSessionName() && !ticketContext && skillName !== "workflow-orchestrator") void generateName(ctx, normalizeText(text, 1_500) ?? "", false);
 
 		if (state.execution) {
 			const recovery = recoverFocus(recoveryPending, {
@@ -1425,15 +1149,11 @@ export default function workflowRuntime(
 				applyEffects(pi, ctx, () => state, result.effects, continuationQueue);
 			}
 		}
-		if (stopReason !== "aborted") void noteProgress(ctx);
 	});
 
 	pi.on("before_agent_start", async (event) => {
-		turn += 1;
 		// Ordinary attention ends with the turn; a parked ticket's request stays until the ticket leaves parked.
 		const parked = parkedAttention(state.orchestration);
-		// NEXT predicts this turn from the last one; once the turn starts it is stale. DONE and GOAL stay true.
-		if (currentProgress?.next) currentProgress = withoutNext(currentProgress);
 		if (currentAttention !== parked && JSON.stringify(currentAttention) !== JSON.stringify(parked)) currentAttention = parked;
 		publishContext(currentAttention);
 		if (state.execution) {
@@ -1446,8 +1166,10 @@ export default function workflowRuntime(
 		}
 
 		recoveryPending = false;
-		if (!state.ticketId) return;
-		return { systemPrompt: `${event.systemPrompt}\n\nActive workflow ticket: ${state.ticketId}` };
+		if (state.ticketId) return { systemPrompt: `${event.systemPrompt}\n\nActive workflow ticket: ${state.ticketId}` };
+		if (!state.orchestration && !pi.getSessionName() && !process.env.PI_TMUX_SUBAGENTS_JOB_ID) {
+			return { systemPrompt: `${event.systemPrompt}\n\nThis session is unnamed. Once the subject is clear, call set_session_name even for a question. For a ticket or orchestration, use its own tool instead.` };
+		}
 	});
 
 	pi.on("session_compact", async (event, ctx) => {
@@ -1461,7 +1183,7 @@ export default function workflowRuntime(
 		}
 		const result = transition(state, { type: "session-compact", reason: event.reason });
 		state = result.state;
-		applyWidget(ctx, state, metadataStatus);
+		applyWidget(ctx, state);
 		applyPlanWidget(ctx, state.plan);
 	});
 
@@ -1476,16 +1198,6 @@ export default function workflowRuntime(
 		if (compactForkStartup) forkCompactHandled = true;
 		if (rawForkCompactAttempt !== undefined) delete process.env[FORK_COMPACT_ENV];
 		generation += 1;
-		metadataEnabled = true;
-		metadataEpoch += 1;
-		metadataRequest += 1;
-		settledMetadataRequest = metadataRequest;
-		modelCall.reset?.();
-		metadataStatus = { state: "ready" };
-		settledMetadataStatus = metadataStatus;
-		lastMetadataWarning = undefined;
-		if (ctx.hasUI) ctx.ui.setStatus(METADATA_STATUS_ID, undefined);
-		applyMetadataStatus(ctx);
 		recoveryPending = false;
 		deferredWorkflowInputs = [];
 		pendingCommitCalls.clear();
@@ -1496,8 +1208,7 @@ export default function workflowRuntime(
 		const restoredContext = startsEmpty ? undefined : branchContext;
 		worktreeLifecycle = compactForkStartup || event.reason === "fork" ? branchContext?.worktree : restoredContext?.worktree;
 		const latest: RestoredState = event.reason === "new" ? { state: {} } : findLatestState(branch);
-		currentProgress = restoredContext?.progress;
-		progressTicketId = restoredContext?.ticket?.id;
+		sessionGoal = restoredContext?.ticket ? undefined : restoredContext?.progress;
 		lastPublishedContext = branchContext ? JSON.stringify({ ...branchContext, updatedAt: 0 }) : "";
 		const restoredRequestQuestion = restoredContext?.attention?.kind === "question" && restoredContext.attention.requestId !== undefined;
 		currentAttention = restoredRequestQuestion ? undefined : restoredContext?.attention;
@@ -1525,11 +1236,10 @@ export default function workflowRuntime(
 			return;
 		}
 		if (startsEmpty) {
-			automaticNamingStarted = false;
 			ticketContext = undefined;
 			ticketName = undefined;
 			state = result.state;
-			applyWidget(ctx, state, metadataStatus);
+			applyWidget(ctx, state);
 			applyPlanWidget(ctx, state.plan);
 			return;
 		}
@@ -1545,7 +1255,7 @@ export default function workflowRuntime(
 		const ticketId = state.orchestration ? undefined : state.ticketId ?? restoredContext?.ticket?.id;
 		if (ticketId) {
 			const readGeneration = generation + 1;
-			await selectTicket(ctx, ticketId, false, currentAttention, false, false);
+			await selectTicket(ctx, ticketId, false, currentAttention, false);
 			// Other input may have canceled that read; a canceled read is not a missing plan. refreshPlan cancels nothing newer.
 			if (readGeneration !== generation && restoredTicketId) while (!abandoned() && !(await refreshPlan(ctx, false)));
 		} else if (state.orchestration || currentAttention) publishContext(currentAttention);
@@ -1564,13 +1274,9 @@ export default function workflowRuntime(
 	pi.on("session_shutdown", async (_event, ctx) => {
 		generation += 1;
 		restoreRun += 1;
-		metadataRequest += 1;
 		recoveryPending = false;
 		deferredWorkflowInputs = [];
-		if (ctx.hasUI) {
-			ctx.ui.setStatus(METADATA_STATUS_ID, undefined);
-			ctx.ui.setWidget(ENTRY_TYPE, undefined);
-		}
+		if (ctx.hasUI) ctx.ui.setWidget(ENTRY_TYPE, undefined);
 		syncFocusPulse(false);
 		activeTui = undefined;
 		if (capabilities[RESET_CAPABILITY] === capability) delete capabilities[RESET_CAPABILITY];

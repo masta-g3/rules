@@ -92,6 +92,7 @@ COMMAND_SPECS = {
         "summary": "Show one tracked feature by ID, including persisted fields.",
         "arguments": [
             {"name": "feature_id", "required": True, "type": "tracked-id"},
+            {"name": "--ignore-case", "required": False, "type": "flag"},
             {"name": "--file", "required": False, "type": "path", "default": DEFAULT_FEATURES_FILE},
             {"name": "--output", "required": False, "type": "text|json", "default": "text"},
         ],
@@ -505,9 +506,15 @@ def complete_feature(
     }
 
 
-def get_feature(path_str: str, feature_id: str) -> dict[str, Any]:
+def get_feature(path_str: str, feature_id: str, *, ignore_case: bool = False) -> dict[str, Any]:
     feature_id = ensure_tracked_id(feature_id)
     data = load_features(path_str)
+    if ignore_case:
+        matches = [row["id"] for row in data if isinstance(row.get("id"), str) and row["id"].lower() == feature_id.lower()]
+        if len(matches) > 1:
+            fail(f"ambiguous feature id: {feature_id}")
+        if matches:
+            feature_id = matches[0]
     feature = require_feature(data, feature_id)
     return {"command": "get", "feature": dict(feature)}
 
@@ -818,6 +825,7 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     get.add_argument("feature_id")
+    get.add_argument("--ignore-case", action="store_true", help="Match a unique ID regardless of case.")
     get.set_defaults(handler=handle_get)
 
     create = subparsers.add_parser(
@@ -908,7 +916,7 @@ def handle_next(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def handle_get(args: argparse.Namespace) -> dict[str, Any]:
-    return get_feature(args.file, args.feature_id)
+    return get_feature(args.file, args.feature_id, ignore_case=args.ignore_case)
 
 
 def handle_create(args: argparse.Namespace) -> dict[str, Any]:

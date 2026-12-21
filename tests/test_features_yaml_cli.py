@@ -142,6 +142,14 @@ class FeaturesYamlCliTest(unittest.TestCase):
 
         self.assertEqual(json.loads(result.stdout), {"command": "get", "feature": feature})
 
+    def test_get_can_match_runtime_ids_without_changing_exact_lookups(self) -> None:
+        self.write_features([{"id": "Map-001"}])
+        self.run_helper("get", "map-001", expect_ok=False)
+        result = self.run_helper("get", "map-001", "--ignore-case", "--output", "json")
+        self.assertEqual(json.loads(result.stdout)["feature"]["id"], "Map-001")
+        self.write_features([{"id": "Map-001"}, {"id": "MAP-001"}])
+        self.run_helper("get", "map-001", "--ignore-case", expect_ok=False)
+
     def test_get_feature_text_is_human_usable(self) -> None:
         self.write_features([
             {

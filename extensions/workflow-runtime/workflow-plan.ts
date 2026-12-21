@@ -17,6 +17,22 @@ export type PlanProjection = {
 };
 
 const CURRENT_TASKS = 12;
+const TASK_LABEL_LIMIT = 100;
+type PlanRead = { plan?: WorkflowPlan; projection?: PlanProjection; outsidePhases?: number; missingPhases?: boolean };
+
+// The author sees this read-back only at Plan ready. It never becomes workflow state.
+export function planReadback(read: PlanRead): string {
+	if (!read.projection) return "Plan not readable. Check the linked ticket and plan_file.";
+	const total = read.projection.tasks.total;
+	const criteria = read.projection.criteria?.total ?? 0;
+	const long = read.plan?.sections.flatMap(section => section.tasks).filter(task => [...task.text].length > TASK_LABEL_LIMIT).length;
+	const messages = [`Plan: ${total} task${total === 1 ? "" : "s"}, ${criteria} ${criteria === 1 ? "criterion" : "criteria"}.`];
+	if (!total || !criteria) messages.push("Check task bullets and the ## Acceptance Criteria heading.");
+	if (read.missingPhases) messages.push("No populated phases recognized. Reading a flat list. Use ### Phase 1: Title.");
+	if (read.outsidePhases) messages.push(`Ignored ${read.outsidePhases} outside the phases.`);
+	if (long) messages.push(`${long} task${long === 1 ? "" : "s"} over ${TASK_LABEL_LIMIT} characters. Move details below the checkbox.`);
+	return messages.join(" ");
+}
 
 const clean = (value: string) => value.replace(/\s+/g, " ").trim();
 // A cut can land after a space; consumers trim, so the published text is trimmed too.
@@ -33,11 +49,14 @@ function currentWindow(tasks: PlanTask[]): TaskWindow {
 	const open = tasks.findIndex((task) => !task.done);
 	const start = Math.max(0, Math.min((open < 0 ? tasks.length : open) - 3, tasks.length - CURRENT_TASKS));
 	const shown = tasks.slice(start, start + CURRENT_TASKS);
-	return { tasks: shown.map((task) => ({ done: task.done, text: bounded(task.text, 100) })), before: start, after: tasks.length - start - shown.length, completed: tasks.filter((task) => task.done).length };
+	return { tasks: shown.map((task) => ({ done: task.done, text: bounded(task.text, TASK_LABEL_LIMIT) })), before: start, after: tasks.length - start - shown.length, completed: tasks.filter((task) => task.done).length };
 }
 
-export function parseWorkflowPlan(text: string): { plan?: WorkflowPlan; projection?: PlanProjection } {
+export function parseWorkflowPlan(text: string): PlanRead {
 	const all: PlanTask[] = [];
+	let implementationLevel: number | undefined;
+	let expectsPhases = false;
+	let taskCount = 0;
 	const sections: Array<PlanSection & { title?: string; headingLevel: number }> = [];
 	let active: (typeof sections)[number] | undefined;
 	// Acceptance criteria are the checkboxes under an "Acceptance Criteria" heading, up to the next same-level heading.
@@ -56,7 +75,18 @@ export function parseWorkflowPlan(text: string): { plan?: WorkflowPlan; projecti
 		if (heading) {
 			const headingLevel = heading[1]!.length;
 			if (criteriaLevel !== undefined && headingLevel <= criteriaLevel) criteriaLevel = undefined;
-			if (/^acceptance criteria$/i.test(clean(heading[2] ?? ""))) criteriaLevel = headingLevel;
+			const label = clean(heading[2] ?? "");
+			if (/^acceptance criteria:?$/i.test(label)) criteriaLevel = headingLevel;
+			if (implementationLevel && headingLevel <= implementationLevel) implementationLevel = undefined;
+			if (/^implementation phases:?$/i.test(label)) {
+				// Without an explicit implementation section legacy plans use the whole document.
+				if (!expectsPhases) { all.length = 0; sections.length = 0; }
+				expectsPhases = true;
+				implementationLevel = headingLevel;
+				active = undefined;
+				continue;
+			}
+			if (expectsPhases && !implementationLevel) continue;
 			const match = /^(phase|stage)\s+(\d+)\s*(?::|[-–—])\s*(.+)$/i.exec(heading[2] ?? "");
 			if (match) {
 				const title = clean(match[3] ?? "");
@@ -67,17 +97,20 @@ export function parseWorkflowPlan(text: string): { plan?: WorkflowPlan; projecti
 			}
 			continue;
 		}
-		const checkbox = /^\s*-\s+\[([ xX])]\s+(.+?)\s*$/.exec(line);
+		const checkbox = /^\s*[-*+]\s+\[([ xX])]\s+(.+?)\s*$/.exec(line);
 		if (!checkbox) continue;
 		const task = { done: checkbox[1]!.toLowerCase() === "x", text: clean(checkbox[2] ?? "") };
 		if (criteriaLevel !== undefined) { accepted.push(task); continue; }
+		taskCount++;
+		if (expectsPhases && !implementationLevel) continue;
 		all.push(task); active?.tasks.push(task);
 	}
 	const populated = sections.filter((section) => section.tasks.length);
 	const tasks = populated.length ? populated.flatMap((section) => section.tasks) : all;
+	const diagnostics = { outsidePhases: taskCount - tasks.length, missingPhases: expectsPhases && !populated.length };
 	const window = accepted.length ? currentWindow(accepted) : undefined;
 	const criteria = window ? { criteria: { checked: window.completed, total: accepted.length, items: window.tasks, before: window.before, after: window.after } } : {};
-	if (!tasks.length) return { projection: { written: true, tasks: { completed: 0, total: 0 }, ...criteria } };
+	if (!tasks.length) return { ...diagnostics, projection: { written: true, tasks: { completed: 0, total: 0 }, ...criteria } };
 	const current = populated.findIndex((section) => section.tasks.some((task) => !task.done));
 	const selected = populated.length ? (current >= 0 ? current : populated.length - 1) : 0;
 	const planSections: PlanSection[] = populated.length ? populated.map(({ heading, tasks }) => ({ heading, tasks })) : [{ tasks: all }];
@@ -92,10 +125,10 @@ export function parseWorkflowPlan(text: string): { plan?: WorkflowPlan; projecti
 		current: currentWindow(planSections[selected]!.tasks),
 		...criteria,
 	};
-	return { plan, projection };
+	return { plan, projection, ...diagnostics };
 }
 
-export async function readWorkflowPlan(cwd: string, planFile: string): Promise<{ found?: true; plan?: WorkflowPlan; projection?: PlanProjection }> {
+export async function readWorkflowPlan(cwd: string, planFile: string): Promise<PlanRead & { found?: true }> {
 	const path = projectPath(cwd, planFile);
 	if (!path) return {};
 	try { return { found: true, ...parseWorkflowPlan(await readFile(path, "utf8")) }; } catch { return {}; }

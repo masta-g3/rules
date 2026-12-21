@@ -30,12 +30,9 @@ import {
   contextSnapshot,
   effectiveProjectCwd,
   parseContextSnapshot,
-  parseProgressNote,
   questionAttention,
   readTicketContext,
   stableRequestId,
-  recentTranscript,
-  sanitizeSessionName,
 } from "../extensions/workflow-runtime/session-context.ts";
 import { parseWorkflowPlan, readWorkflowPlan } from "../extensions/workflow-runtime/workflow-plan.ts";
 import { closeoutKinds, runsGitCommit } from "../extensions/workflow-runtime/commit-facts.ts";
@@ -146,19 +143,7 @@ test("producer activities validate steps and count critic passes", () => {
   assert.equal(startWorkflowStep(state, "execute").activity, undefined);
 });
 
-test("session context bounds transcript, names, and attention", () => {
-  const entries = [
-    { type: "custom", message: { role: "user", content: "ignore" } },
-    { type: "message", message: { role: "user", content: [{ type: "image" }, { type: "text", text: "  first   prompt " }] } },
-    ...Array.from({ length: 8 }, (_, i) => ({ type: "message", message: { role: i % 2 ? "assistant" : "user", content: `message ${i} ${"x".repeat(700)}` } })),
-  ];
-  assert.ok(recentTranscript(entries).length <= 3000);
-  assert.equal(recentTranscript(entries).split("\n\n").length, 4);
-  assert.equal(sanitizeSessionName('"metadata redesign"'), "Metadata Redesign");
-  assert.equal(sanitizeSessionName("Enhance Game Asset Quality."), "Enhance Game Asset");
-  assert.equal(sanitizeSessionName("here is a good session name"), undefined);
-  assert.equal(sanitizeSessionName("Queue Sub-Agent Messages"), "Queue Sub-Agent Messages");
-  assert.equal(sanitizeSessionName("Queue - Messages"), undefined);
+test("session context bounds attention", () => {
   for (const length of [97, 150]) {
     const attention = { kind: "ready", text: "x".repeat(length) };
     assert.deepEqual(parseContextSnapshot({ version: 1, updatedAt: 1, attention })?.attention, attention);
@@ -240,6 +225,26 @@ test("ticket context resolves canonical fields and legacy plan title", async () 
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
+test("ticket reads decode escaped, wrapped and quoted YAML and refresh after edits", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "rules-yaml-"));
+  try {
+    await mkdir(join(cwd, "agent-work"));
+    const path = join(cwd, "agent-work/features.yaml");
+    await writeFile(path, String.raw`- id: Map-001
+  title: "Caf\xE9 map"
+  subtitle: 'See the caf\u00e9''s map' # literal backslash
+  description: "Show the caf\xE9 on the\
+    \ main street."
+  plan_file: "agent-work/plans/caf\xE9.md"
+`);
+    assert.deepEqual(await readTicketContext(cwd, "map-001"), { id: "map-001", title: "Café map", subtitle: "See the caf\\u00e9's map", description: "Show the café on the main street.", planFile: "agent-work/plans/café.md" });
+    await writeFile(path, "- id: map-001\n  description: >-\n    One\n    street.\n");
+    assert.deepEqual(await readTicketContext(cwd, "map-001"), { id: "map-001", description: "One street." });
+    await writeFile(path, "- id: map-001\n  title: [");
+    assert.equal(await readTicketContext(cwd, "map-001"), undefined);
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
 test("deterministic plan projection handles phases, fences, and flat lists", () => {
   const parsed = parseWorkflowPlan(`# Plan\n\n### Phase 1: Foundation\n- [x] First\n- [ ] Second\n\n\`\`\`md\n- [ ] ignored\n\`\`\`\n### Phase 2 — Finish\n- [ ] Third`);
   assert.equal(parsed.plan.total, 3);
@@ -282,22 +287,23 @@ test("plan projection publishes a bounded window of current section tasks", () =
   assert.equal(parseWorkflowPlan(`### Phase 1: ${"t".repeat(90)}\n- [ ] A`).projection.phases[0].title, "t".repeat(80));
 });
 
-test("progress notes parse tolerant JSON and round trip through context", () => {
-  assert.deepEqual(parseProgressNote('{"done":"Added the parser.","next":"Run the tests."}'), { done: "Added the parser.", next: "Run the tests." });
-  assert.deepEqual(parseProgressNote('Here:\n```json\n{"done":"  Added\\n tests ","next":""}\n```'), { done: "Added tests" });
-  assert.equal(parseProgressNote("not json"), undefined);
-  assert.equal(parseProgressNote("{broken"), undefined);
-  assert.equal(parseProgressNote('{"done":"","next":"  "}'), undefined);
-  assert.equal(parseProgressNote('["done"]'), undefined);
-  assert.deepEqual(parseProgressNote(JSON.stringify({ done: "d".repeat(130), next: "n".repeat(121) })), { done: "d".repeat(120), next: "n".repeat(120) });
-
-  const progress = { done: "Added the parser.", next: "Run the tests.", updatedAt: 5 };
-  assert.deepEqual(parseContextSnapshot(contextSnapshot({ id: "x-001" }, undefined, 7, undefined, progress)), { version: 1, updatedAt: 7, ticket: { id: "x-001" }, progress });
+test("the session goal survives restore without past predictions or results", () => {
+  const progress = { goal: "Fix stale entries", updatedAt: 5 };
+  const snapshot = contextSnapshot(undefined, undefined, 7, undefined, progress);
+  assert.deepEqual(parseContextSnapshot({ ...snapshot, progress: { ...progress, done: "Old result", next: "Old prediction" } }), snapshot);
+  assert.equal(parseContextSnapshot({ ...snapshot, progress: { done: "Old result", updatedAt: 5 } }).progress, undefined);
   assert.deepEqual(parseContextSnapshot(contextSnapshot({ id: "x-001" }, undefined, 7)), { version: 1, updatedAt: 7, ticket: { id: "x-001" } });
   const attention = { kind: "ready", text: "Review it" };
   for (const malformed of [null, "text", { done: "x" }, { updatedAt: 1 }, { done: 3, next: [], updatedAt: 1 }, { done: "x", updatedAt: Infinity }]) {
     assert.deepEqual(parseContextSnapshot({ version: 1, updatedAt: 7, attention, progress: malformed }), { version: 1, updatedAt: 7, attention });
   }
+});
+
+test("common Markdown bullets and a trailing colon keep criteria separate from work", () => {
+  const { projection } = parseWorkflowPlan("### Phase 1: Map\n* [x] Verify baseline\n+ [ ] Capture map\n## Acceptance Criteria:\n- [ ] Map renders");
+  assert.deepEqual(projection.tasks, { completed: 1, total: 2 });
+  assert.equal(projection.nextStep, "Capture map");
+  assert.equal(projection.criteria.total, 1);
 });
 
 test("plan phases end at sibling headings but retain nested checklists", () => {

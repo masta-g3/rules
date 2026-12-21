@@ -7,19 +7,17 @@ import test from "node:test";
 
 import workflowRuntime from "../extensions/workflow-runtime/index.ts";
 import { applyPlanWidget, PLAN_WIDGET_KEY, PlanWidget } from "../extensions/workflow-runtime/plan-widget.ts";
-import { createSessionModelCall, resolveSessionModels } from "../extensions/workflow-runtime/session-model.ts";
 import { TodoPanel } from "../extensions/workflow-runtime/todo-panel.ts";
 import { parseWorkflowPlan } from "../extensions/workflow-runtime/workflow-plan.ts";
 import { visibleWidth } from "@earendil-works/pi-tui";
 
-function harness(cwd, initialBranch = [], initialName, modelCall, readBinding) {
+function harness(cwd, initialBranch = [], initialName, readBinding) {
   const handlers = new Map();
   const commands = new Map();
   const shortcuts = new Map();
   const tools = new Map();
   const branch = structuredClone(initialBranch);
   const operations = [];
-  const statuses = new Map();
   const widgets = new Map();
   const planWidgets = [];
   let name = initialName;
@@ -28,10 +26,6 @@ function harness(cwd, initialBranch = [], initialName, modelCall, readBinding) {
     setWidget(id, factory) {
       if (factory) widgets.set(id, factory); else widgets.delete(id);
       if (id === PLAN_WIDGET_KEY) planWidgets.push(factory ? factory({}, ui.theme).render(80).join("\n") : undefined);
-    },
-    setStatus(id, text) {
-      if (text === undefined) statuses.delete(id); else statuses.set(id, text);
-      operations.push({ kind: "status", id, text });
     },
     notify(message, level) { operations.push({ kind: "notify", message, level }); },
     getEditorText() { return ""; },
@@ -42,11 +36,6 @@ function harness(cwd, initialBranch = [], initialName, modelCall, readBinding) {
     hasUI: true,
     mode: "tui",
     ui,
-    model: undefined,
-    modelRegistry: {
-      find() { return undefined; },
-      async getApiKeyAndHeaders() { return { ok: false }; },
-    },
     sessionManager: {
       getBranch() { return branch; },
       getEntries() { return branch; },
@@ -75,7 +64,7 @@ function harness(cwd, initialBranch = [], initialName, modelCall, readBinding) {
     sendUserMessage(message) { operations.push({ kind: "send-user", message }); },
     events: { on() {}, emit() {} },
   };
-  workflowRuntime(pi, modelCall || readBinding ? { ...(modelCall ? { modelCall } : {}), ...(readBinding ? { readBinding } : {}) } : undefined);
+  workflowRuntime(pi, { readBinding });
   return {
     branch,
     planWidgets,
@@ -87,7 +76,6 @@ function harness(cwd, initialBranch = [], initialName, modelCall, readBinding) {
     operations,
     ctx,
     get name() { return name; },
-    status(id) { return statuses.get(id); },
     externalName(value) { name = value; },
     async emit(event, payload = {}) {
       let result;
@@ -99,36 +87,6 @@ function harness(cwd, initialBranch = [], initialName, modelCall, readBinding) {
     },
     renderWorkflow(width) {
       return widgets.get("workflow-runtime")?.({ requestRender() {} }, ui.theme).render(width)[0];
-    },
-  };
-}
-
-function metadataSuccess(text, model = "test-model", latencyMs = 1) {
-  return {
-    outcome: "success",
-    text,
-    model,
-    latencyMs,
-    attempts: [{ model, latencyMs, outcome: "success" }],
-    skippedModels: [],
-  };
-}
-
-function delayedModel() {
-  const calls = [];
-  return {
-    calls,
-    call(_ctx, prompt, input) {
-      return new Promise((resolve, reject) => calls.push({
-        prompt,
-        input,
-        resolve(value) {
-          Promise.resolve(value).then(
-            (result) => resolve(typeof result === "string" ? metadataSuccess(result) : result),
-            reject,
-          );
-        },
-      }));
     },
   };
 }
@@ -157,6 +115,73 @@ async function withForkCompactAttempt(attemptId, run) {
     delete globalThis[RESET_CAPABILITY];
   }
 }
+
+test("the agent names questions and sets a stable goal without turn-end metadata", async () => {
+  const cwd = await project();
+  try {
+    const runtime = harness(cwd);
+    const name = (r, params) => r.tools.get("set_session_name").execute("name", params, undefined, undefined, r.ctx);
+    await runtime.emit("session_start", { reason: "new" });
+    const first = await runtime.emit("before_agent_start", { systemPrompt: "base" });
+    assert.match(first.systemPrompt, /set_session_name/);
+    await name(runtime, { name: "Cache Policy" });
+    assert.equal(runtime.name, "Cache Policy");
+    assert.equal(runtime.latest("pi-agent-hub-context").progress, undefined);
+    assert.equal(await runtime.emit("before_agent_start", { systemPrompt: "base" }), undefined);
+    const goal = "Fix stale cache entries";
+    await name(runtime, { name: "Cache Repair", goal });
+    const snapshot = runtime.latest("pi-agent-hub-context");
+    assert.deepEqual(snapshot.progress, { goal, updatedAt: snapshot.progress.updatedAt });
+    assert.ok(Number.isFinite(snapshot.progress.updatedAt));
+    await runtime.emit("agent_end", { messages: [{ role: "assistant", stopReason: "stop" }] });
+    const resumed = harness(cwd, runtime.branch, runtime.name);
+    await resumed.emit("session_start", { reason: "resume" });
+    await resumed.emit("before_agent_start", { systemPrompt: "base" });
+    assert.deepEqual(resumed.latest("pi-agent-hub-context").progress, snapshot.progress);
+    await assert.rejects(name(resumed, { name: "Invalid", goal: " " }), /goal/);
+    assert.equal(resumed.name, "Cache Repair");
+    await name(resumed, { name: "Cache Repair", goal: "Prevent stale cache entries" });
+    assert.equal(resumed.operations.filter(op => op.kind === "name").length, 0);
+    assert.equal(resumed.latest("pi-agent-hub-context").progress.goal, "Prevent stale cache entries");
+    await name(resumed, { name: "Queue Policy" });
+    assert.equal(resumed.latest("pi-agent-hub-context").progress, undefined);
+    await name(resumed, { name: "Queue Policy", goal });
+    await resumed.commands.get("wf-ticket").handler("meta-001", resumed.ctx);
+    assert.equal(resumed.latest("pi-agent-hub-context").progress, undefined);
+    await assert.rejects(name(resumed, { name: resumed.name, goal }), /ticket/i);
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+test("plan-ready reports what the runtime can read without blocking completion", async () => {
+  const cwd = await project();
+  try {
+    const runtime = harness(cwd);
+    const path = join(cwd, "agent-work/plans/meta-001.md");
+    const check = async () => {
+      await runtime.emit("input", { source: "interactive", text: "/skill:plan-md meta-001" });
+      const reply = await runtime.tools.get("set_workflow_activity").execute("a", { activityId: "plan-ready" }, undefined, undefined, runtime.ctx);
+      assert.equal(runtime.latest("workflow-runtime").currentStepComplete, true);
+      return reply.content[0].text;
+    };
+    const deferred = "## Discovered Work\n### Phase 2: Future\n- [ ] Later\n## Acceptance Criteria\n- [ ] Map renders";
+    await writeFile(path, `## Implementation Phases\n### Phase one: Map\n- [ ] Draw map\n${deferred}`);
+    assert.match(await check(), /no .*phases.*flat/i);
+    await runtime.emit("input", { source: "interactive", text: "/skill:execute meta-001" });
+    assert.equal(runtime.latest("workflow-runtime").lens.doing, "Draw map");
+    assert.equal(runtime.latest("workflow-runtime").lens.progress.total, 1);
+    await writeFile(path, `## Implementation Phases\n${deferred}`);
+    assert.match(await check(), /0 tasks, 1 criterion.*no .*phases/i);
+    await writeFile(path, `### Phase 1: Map\n- [ ] ${"x".repeat(101)}\n## Notes\n- [ ] Outside\n\`\`\`\n- [ ] Example\n\`\`\``);
+    const warn = await check();
+    assert.match(warn, /1 .*100/);
+    assert.match(warn, /1 .*outside/i);
+    assert.match(warn, /0 criteria/);
+    await writeFile(path, "### Phase 1: Map\n- [ ] Check baseline\n  Run the map check.\n## Acceptance Criteria\n- [ ] Map renders\n");
+    assert.match(await check(), /1 task.*1 criteri/);
+    await rm(path);
+    assert.match(await check(), /not readable/i);
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
 
 test("execute publishes plan nodes from the plan file, not from observed tool calls", async () => {
   const cwd = await project();
@@ -334,27 +359,6 @@ test("compact-fork startup rejects malformed and oversized attempt tokens", asyn
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
-test("compact-fork reset rejects stale asynchronous metadata results", async () => {
-  const cwd = await project();
-  const delayed = delayedModel();
-  try {
-    await withForkCompactAttempt("f32fc683-cf3d-4af0-b97a-02d02ba09999", async () => {
-      const runtime = harness(cwd, [], undefined, delayed.call);
-      await runtime.emit("input", { source: "interactive", text: "Please name this session." });
-      assert.equal(delayed.calls.length, 1);
-
-      await runtime.emit("session_start", { reason: "startup" });
-      delayed.calls[0].resolve("Stale inherited name");
-      await settle();
-
-      assert.equal(runtime.name, undefined);
-      assert.equal(runtime.latest("pi-agent-hub-context").ticket, undefined);
-      assert.equal(runtime.latest("pi-agent-hub-context").attention, undefined);
-      assert.equal(runtime.latest("workflow-runtime").execution, undefined);
-    });
-  } finally { await rm(cwd, { recursive: true, force: true }); }
-});
-
 test("native fork publishes a lifecycle tombstone", async () => {
   const cwd = await project();
   try {
@@ -374,16 +378,13 @@ test("native fork publishes a lifecycle tombstone", async () => {
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
-test("native fork cleanup rejects stale asynchronous metadata and survives resume", async () => {
+test("native fork releases the goal and survives resume", async () => {
   const cwd = await project();
-  const delayed = delayedModel();
   try {
-    const runtime = harness(cwd, [], undefined, delayed.call);
-    await runtime.emit("input", { source: "interactive", text: "Name inherited work" });
+    const runtime = harness(cwd);
+    await runtime.tools.get("set_session_name").execute("name", { name: "Old Task", goal: "Fix inherited work" });
     await runtime.emit("session_start", { reason: "fork" });
-    delayed.calls[0].resolve("Stale inherited name");
-    await settle();
-    assert.equal(runtime.name, undefined);
+    assert.equal(runtime.latest("pi-agent-hub-context").progress, undefined);
     assert.equal(runtime.latest("workflow-runtime").ticketId, undefined);
     assert.equal(runtime.latest("pi-agent-hub-context").ticket, undefined);
 
@@ -537,7 +538,7 @@ test("runtime registers commands, shortcuts, and guarded producer tools", async 
   const cwd = await project();
   try {
     const runtime = harness(cwd, [], "Existing");
-    assert.deepEqual([...runtime.commands.keys()].sort(), ["session-metadata-disable", "session-metadata-enable", "session-metadata-status", "session-name-refresh", "wf-clear", "wf-ticket", "wf-todos"]);
+    assert.deepEqual([...runtime.commands.keys()].sort(), ["session-name-refresh", "wf-clear", "wf-ticket", "wf-todos"]);
     assert.ok(runtime.shortcuts.has("ctrl+shift+right"));
     assert.equal(runtime.shortcuts.size, 2);
     for (const tool of ["set_session_name", "set_workflow_activity", "set_workflow_ticket", "complete_workflow", "set_orchestration"]) assert.ok(runtime.tools.has(tool));
@@ -585,10 +586,9 @@ test("workflow clear commands durably unlink the right projection and release na
     assert.equal(runtime.latest("workflow-runtime").execution, undefined);
     await runtime.commands.get("wf-ticket").handler("clear", runtime.ctx);
     assert.equal(runtime.latest("workflow-runtime").activeStep, "execute");
-    await runtime.commands.get("session-metadata-disable").handler("", runtime.ctx);
     await runtime.commands.get("wf-clear").handler("", runtime.ctx);
     assert.equal(runtime.latest("workflow-runtime").activeStep, undefined);
-    assert.match(runtime.renderWorkflow(80), /◇– meta/);
+    assert.equal(runtime.renderWorkflow(80), undefined);
     assert.equal(runtime.latest("pi-agent-hub-context").ticket, undefined);
 
     await runtime.emit("session_compact", { reason: "manual", willRetry: false });
@@ -633,19 +633,16 @@ test("set_workflow_activity publishes review items as the lens list until unlink
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
-test("unlink invalidates stale naming, handoffs, and deferred workflow input", async () => {
+test("unlink invalidates stale goals, handoffs, and deferred workflow input", async () => {
   const cwd = await project();
-  const delayed = delayedModel();
   try {
-    const runtime = harness(cwd, [], undefined, delayed.call);
-    await runtime.emit("input", { source: "interactive", text: "Name the old task" });
-    assert.equal(delayed.calls.length, 1);
+    const runtime = harness(cwd);
+    await runtime.tools.get("set_session_name").execute("name", { name: "Old Task", goal: "Fix the queue" });
     await runtime.emit("input", { source: "interactive", text: "/skill:review meta-001", streamingBehavior: "followUp" });
     await runtime.commands.get("wf-clear").handler("", runtime.ctx);
     await runtime.emit("message_start", { message: { role: "user", content: "/skill:review meta-001" } });
-    delayed.calls[0].resolve("Stale old name");
-    await settle();
-    assert.equal(runtime.name, undefined);
+    assert.equal(runtime.name, "Old Task");
+    assert.equal(runtime.latest("pi-agent-hub-context").progress, undefined);
     assert.equal(runtime.latest("workflow-runtime").activeStep, undefined);
     assert.equal(runtime.latest("pi-agent-hub-context").ticket, undefined);
 
@@ -698,7 +695,7 @@ test("a delayed binding read cannot publish after workflow clear", async () => {
     const runtime = harness(cwd, [
       { type: "custom", customType: "workflow-runtime", data: { activeStep: "execute", ticketId: "meta-001", worktreeRecord: recordPath } },
       { type: "custom", customType: "pi-agent-hub-context", data: { version: 1, updatedAt: 2, ticket: { id: "meta-001" }, worktree: snapshot } },
-    ], "Metadata redesign", undefined, readBinding);
+    ], "Metadata redesign", readBinding);
     const starting = runtime.emit("session_start", { reason: "resume" });
     await settle();
     await runtime.commands.get("wf-clear").handler("", runtime.ctx);
@@ -781,7 +778,7 @@ test("events during the resume plan read neither suppress nor duplicate its publ
       let release;
       const gate = new Promise((resolve) => { release = resolve; });
       const readBinding = async () => { await gate; return { recordPath, recordId: "r", ticket: "meta-001", authoredRoot: cwd, snapshot }; };
-      const resumed = harness(cwd, saved, "Metadata redesign", undefined, readBinding);
+      const resumed = harness(cwd, saved, "Metadata redesign", readBinding);
       const starting = resumed.emit("session_start", { reason: "resume" });
       await settle();
       const during = event === "input"
@@ -799,7 +796,7 @@ test("events during the resume plan read neither suppress nor duplicate its publ
     // Focus restarted during the read is not reported as stopped.
     let reopen;
     const held = new Promise((resolve) => { reopen = resolve; });
-    const restarted = harness(cwd, saved, "Metadata redesign", undefined, async () => { await held; return { recordPath, recordId: "r", ticket: "meta-001", authoredRoot: cwd, snapshot }; });
+    const restarted = harness(cwd, saved, "Metadata redesign", async () => { await held; return { recordPath, recordId: "r", ticket: "meta-001", authoredRoot: cwd, snapshot }; });
     const restarting = restarted.emit("session_start", { reason: "resume" });
     await settle();
     await restarted.tools.get("start_focus").execute("focus", {}, undefined, undefined, restarted.ctx);
@@ -811,7 +808,7 @@ test("events during the resume plan read neither suppress nor duplicate its publ
     // A session that ends during the read writes nothing more.
     let release;
     const gate = new Promise((resolve) => { release = resolve; });
-    const ended = harness(cwd, saved, "Metadata redesign", undefined, async () => { await gate; return { recordPath, recordId: "r", ticket: "meta-001", authoredRoot: cwd, snapshot }; });
+    const ended = harness(cwd, saved, "Metadata redesign", async () => { await gate; return { recordPath, recordId: "r", ticket: "meta-001", authoredRoot: cwd, snapshot }; });
     const starting = ended.emit("session_start", { reason: "resume" });
     await settle();
     await ended.emit("session_shutdown", { reason: "quit" });
@@ -831,14 +828,14 @@ test("input during the resume plan read keeps an unchanged Review's acceptance g
   ] };
   try {
     await writeFile(join(cwd, "agent-work/plans/meta-001.md"), "### Phase 1: Foundation\n- [x] Add contract\n## Acceptance Criteria\n- [ ] Contract holds\n");
-    const live = harness(cwd, [], "Metadata redesign", undefined, async () => ({ recordPath, recordId: "r", ticket: "meta-001", authoredRoot: cwd, snapshot }));
+    const live = harness(cwd, [], "Metadata redesign", async () => ({ recordPath, recordId: "r", ticket: "meta-001", authoredRoot: cwd, snapshot }));
     await live.tools.get("set_workflow_ticket").execute("t", { ticketId: "meta-001", worktreeRecord: recordPath }, undefined, undefined, live.ctx);
     await live.emit("input", { source: "interactive", text: "/skill:review meta-001" });
     await live.tools.get("set_workflow_activity").execute("accept", { activityId: "checking-acceptance" }, undefined, undefined, live.ctx);
     assert.equal(live.latest("workflow-runtime").lens.list.label, "ACCEPT");
     let release;
     const gate = new Promise((resolve) => { release = resolve; });
-    const resumed = harness(cwd, live.branch, "Metadata redesign", undefined, async () => { await gate; return { recordPath, recordId: "r", ticket: "meta-001", authoredRoot: cwd, snapshot }; });
+    const resumed = harness(cwd, live.branch, "Metadata redesign", async () => { await gate; return { recordPath, recordId: "r", ticket: "meta-001", authoredRoot: cwd, snapshot }; });
     const count = resumed.branch.filter((entry) => entry.customType === "workflow-runtime").length;
     const starting = resumed.emit("session_start", { reason: "resume" });
     await settle();
@@ -878,7 +875,7 @@ test("a step publish during the resume plan read is completed once the plan is r
     const saved = [{ type: "custom", customType: "workflow-runtime", data: { activeStep: "review", ticketId: "meta-001", worktreeRecord: recordPath, activity: { id: "reviewing-implementation", label: "Reviewing changes" } } }];
     let release;
     const gate = new Promise((resolve) => { release = resolve; });
-    const resumed = harness(cwd, saved, "Metadata redesign", undefined, async () => { await gate; return { recordPath, recordId: "r", ticket: "meta-001", authoredRoot: cwd, snapshot }; });
+    const resumed = harness(cwd, saved, "Metadata redesign", async () => { await gate; return { recordPath, recordId: "r", ticket: "meta-001", authoredRoot: cwd, snapshot }; });
     const starting = resumed.emit("session_start", { reason: "resume" });
     await settle();
     await resumed.tools.get("set_workflow_activity").execute("accept", { activityId: "checking-acceptance" }, undefined, undefined, resumed.ctx);
@@ -937,7 +934,7 @@ test("delayed command and tool binding validation cannot override a clear", asyn
     for (const entryPoint of ["command", "tool"]) {
       let resolveBinding;
       const readBinding = () => new Promise((resolve) => { resolveBinding = resolve; });
-      const runtime = harness(cwd, [], undefined, undefined, readBinding);
+      const runtime = harness(cwd, [], undefined, readBinding);
       const pending = entryPoint === "command"
         ? runtime.commands.get("wf-ticket").handler(`meta-001 ${recordPath}`, runtime.ctx)
         : runtime.tools.get("set_workflow_ticket").execute("ticket", { ticketId: "meta-001", worktreeRecord: recordPath }, undefined, undefined, runtime.ctx);
@@ -1096,9 +1093,8 @@ test("a reload never republishes a stored lens after completion or unlinking", a
 
 test("ticket names reject exact-name overrides and survive stage changes and refresh", async () => {
   const cwd = await project();
-  const delayed = delayedModel();
   try {
-    const runtime = harness(cwd, [], undefined, delayed.call);
+    const runtime = harness(cwd);
     await runtime.tools.get("set_workflow_ticket").execute("ticket", { ticketId: "meta-001" }, undefined, undefined, runtime.ctx);
     await assert.rejects(runtime.tools.get("set_session_name").execute("name", { name: "Reviewing the implementation" }), /meta-001.*ticket title/i);
     assert.equal(runtime.name, "Metadata redesign");
@@ -1106,11 +1102,9 @@ test("ticket names reject exact-name overrides and survive stage changes and ref
     await runtime.emit("input", { source: "interactive", text: "/skill:review meta-001" });
     assert.equal(runtime.latest("workflow-runtime").activeStep, "review");
     assert.equal(runtime.name, "Metadata redesign");
-    await runtime.commands.get("session-metadata-disable").handler("", runtime.ctx);
     await runtime.commands.get("session-name-refresh").handler("", runtime.ctx);
     assert.equal(runtime.name, "Metadata redesign");
     assert.equal(runtime.operations.at(-1).message, 'Session renamed to “Metadata redesign” from meta-001.');
-    assert.equal(delayed.calls.length, 0);
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
@@ -1145,7 +1139,7 @@ test("fork releases the child name and keeps the original ticket name protected"
   try {
     const original = harness(cwd);
     await original.commands.get("wf-ticket").handler("meta-001", original.ctx);
-    const fork = harness(cwd, original.branch, original.name, async () => metadataSuccess("Different discussion"));
+    const fork = harness(cwd, original.branch, original.name);
     await fork.emit("session_start", { reason: "fork" });
     assert.equal(fork.latest("pi-agent-hub-context").ticket, undefined);
     await fork.tools.get("set_session_name").execute("name", { name: "Side discussion" });
@@ -1155,7 +1149,7 @@ test("fork releases the child name and keeps the original ticket name protected"
     assert.equal(fork.name, "Manual discussion name");
     fork.branch.push({ type: "message", message: { role: "user", content: "Discuss another approach" } });
     await fork.commands.get("session-name-refresh").handler("", fork.ctx);
-    assert.equal(fork.name, "Different Discussion");
+    assert.equal(fork.name, "Manual discussion name");
     assert.equal(original.name, "Metadata redesign");
     await assert.rejects(original.tools.get("set_session_name").execute("name", { name: "Child name" }), /ticket title/i);
   } finally { await rm(cwd, { recursive: true, force: true }); }
@@ -1203,7 +1197,7 @@ async function boundProject() {
 test("focus keeps a bound Execute session's binding and plan nodes until the ticket is cleared", async () => {
   const { cwd, worktree, recordPath, readBinding } = await boundProject();
   try {
-    const runtime = harness(cwd, [], "Metadata redesign", undefined, readBinding);
+    const runtime = harness(cwd, [], "Metadata redesign", readBinding);
     await runtime.tools.get("set_workflow_ticket").execute("t", { ticketId: "meta-001", worktreeRecord: recordPath }, undefined, undefined, runtime.ctx);
     await runtime.emit("input", { source: "interactive", text: "/skill:execute meta-001" });
     const bound = [{ label: "Bound", state: "active", progress: { completed: 0, total: 1 } }];
@@ -1223,7 +1217,7 @@ test("focus keeps a bound Execute session's binding and plan nodes until the tic
     assert.equal(runtime.latest("workflow-runtime").ticketId, undefined);
     assert.equal(runtime.latest("workflow-runtime").worktreeRecord, undefined);
     assert.equal(runtime.latest("pi-agent-hub-context").worktree.cleared, true);
-    const resumed = harness(cwd, runtime.branch, runtime.name, undefined, readBinding);
+    const resumed = harness(cwd, runtime.branch, runtime.name, readBinding);
     await resumed.emit("session_start", { reason: "resume" });
     assert.equal(resumed.latest("pi-agent-hub-context").worktree.cleared, true);
   } finally {
@@ -1237,7 +1231,7 @@ test("focus ticket switches refresh canonical context, name, and plan", async ()
   try {
     await writeFile(join(cwd, "agent-work/features.yaml"), `${await readFile(join(cwd, "agent-work/features.yaml"), "utf8")}  plan_file: agent-work/plans/other-001.md\n`);
     await writeFile(join(cwd, "agent-work/plans/other-001.md"), "### Phase 1: Other\n- [ ] Other task\n");
-    const runtime = harness(cwd, [], "Metadata redesign", undefined, readBinding);
+    const runtime = harness(cwd, [], "Metadata redesign", readBinding);
     await runtime.tools.get("set_workflow_ticket").execute("t", { ticketId: "meta-001", worktreeRecord: recordPath }, undefined, undefined, runtime.ctx);
     await runtime.emit("input", { source: "interactive", text: "/skill:execute meta-001" });
     assert.ok(runtime.latest("workflow-runtime").lens.progress);
@@ -1322,139 +1316,17 @@ test("a malformed newest context does not revive older attention", async () => {
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
-test("automatic naming is detached, survives its own turn start, and rejects exact-name changes", async () => {
-  const cwd = await project();
-  try {
-    const delayed = delayedModel();
-    const runtime = harness(cwd, [], undefined, delayed.call);
-    await runtime.emit("input", { source: "interactive", text: "Implement metadata projection" });
-    assert.equal(delayed.calls.length, 1);
-    assert.equal(runtime.name, undefined);
-
-    await runtime.emit("before_agent_start", { systemPrompt: "base" });
-    delayed.calls[0].resolve("Metadata Projection");
-    await settle();
-    assert.equal(runtime.name, "Metadata Projection");
-
-    const stale = delayedModel();
-    const changed = harness(cwd, [], undefined, stale.call);
-    await changed.emit("input", { source: "interactive", text: "Name this session" });
-    await changed.tools.get("set_session_name").execute("name", { name: "Exact Name" });
-    stale.calls[0].resolve("Stale Name");
-    await settle();
-    assert.equal(changed.name, "Exact Name");
-
-    const external = delayedModel();
-    const renamedOutsideRules = harness(cwd, [], undefined, external.call);
-    await renamedOutsideRules.emit("input", { source: "interactive", text: "Name this outside Rules" });
-    renamedOutsideRules.externalName("External Name");
-    external.calls[0].resolve("Stale Generated Name");
-    await settle();
-    assert.equal(renamedOutsideRules.name, "External Name");
-  } finally { await rm(cwd, { recursive: true, force: true }); }
-});
-
-test("title-less tickets use the ID until an explicit refresh requests a name", async () => {
-  const cwd = await mkdtemp(join(tmpdir(), "workflow-titleless-"));
-  try {
-    await mkdir(join(cwd, "agent-work"), { recursive: true });
-    await writeFile(join(cwd, "agent-work/features.yaml"), `- id: legacy-001\n  status: pending\n  subtitle: Preserve useful legacy ticket context\n  description: User can name a legacy ticket without an authored title.\n  priority: 1\n  created_at: 2026-08-04\n`);
-    const delayed = delayedModel();
-    const branch = Array.from({ length: 6 }, (_, index) => ({
-      type: "message",
-      message: {
-        role: "user",
-        content: `${index === 1 ? "SECOND_OLDEST" : `Message ${index}`} ${"x".repeat(550)} ${index === 5 ? "NEWEST_END" : "done"}`,
-      },
-    }));
-    const runtime = harness(cwd, branch, "Existing Name", delayed.call);
-
-    await runtime.commands.get("wf-ticket").handler("legacy-001", runtime.ctx);
-    await settle();
-
-    assert.equal(delayed.calls.length, 0);
-    assert.equal(runtime.name, "legacy-001");
-    const firstRefresh = runtime.commands.get("session-name-refresh").handler("", runtime.ctx);
-    for (let attempt = 0; attempt < 100 && !delayed.calls.length; attempt++) await settle();
-    assert.match(delayed.calls[0].input, /legacy-001/);
-    assert.match(delayed.calls[0].input, /Preserve useful legacy ticket context/);
-    assert.match(delayed.calls[0].input, /User can name a legacy ticket without an authored title/);
-    assert.doesNotMatch(delayed.calls[0].input, /SECOND_OLDEST/);
-    assert.match(delayed.calls[0].input, /NEWEST_END/);
-    delayed.calls[0].resolve("Legacy Metadata");
-    await firstRefresh;
-    assert.equal(runtime.name, "Legacy Metadata");
-    const refresh = runtime.commands.get("session-name-refresh").handler("", runtime.ctx);
-    for (let attempt = 0; attempt < 100 && delayed.calls.length < 2; attempt++) await settle();
-    assert.equal(delayed.calls.length, 2);
-    assert.equal(runtime.name, "Legacy Metadata");
-    delayed.calls[1].resolve("Updated Legacy Work");
-    await refresh;
-    assert.equal(runtime.name, "Updated Legacy Work");
-    assert.equal(runtime.operations.at(-1).message, 'Session renamed to “Updated Legacy Work” using legacy-001 context.');
-    await assert.rejects(runtime.tools.get("set_session_name").execute("name", { name: "Stage update" }), /ticket title/i);
-  } finally { await rm(cwd, { recursive: true, force: true }); }
-});
-
-test("failed title-less refresh keeps the linked name and reports failure", async () => {
-  const cwd = await project();
-  const delayed = delayedModel();
-  try {
-    await writeFile(join(cwd, "agent-work/features.yaml"), "- id: legacy-001\n  subtitle: Keep the task name stable\n");
-    const runtime = harness(cwd, [], undefined, delayed.call);
-    await runtime.commands.get("wf-ticket").handler("legacy-001", runtime.ctx);
-    const firstRefresh = runtime.commands.get("session-name-refresh").handler("", runtime.ctx);
-    for (let attempt = 0; attempt < 100 && !delayed.calls.length; attempt++) await settle();
-    delayed.calls[0].resolve("Existing Legacy Work");
-    await firstRefresh;
-    const refresh = runtime.commands.get("session-name-refresh").handler("", runtime.ctx);
-    for (let attempt = 0; attempt < 100 && delayed.calls.length < 2; attempt++) await settle();
-    assert.equal(delayed.calls.length, 2);
-    delayed.calls[1].resolve(metadataSuccess(""));
-    await refresh;
-    assert.equal(runtime.name, "Existing Legacy Work");
-    assert.equal(runtime.operations.at(-1).message, "Could not refresh the session name.");
-    runtime.externalName("Unrelated name");
-    await runtime.emit("session_info_changed", { name: "Unrelated name" });
-    assert.equal(runtime.name, "Existing Legacy Work");
-  } finally { await rm(cwd, { recursive: true, force: true }); }
-});
-
 test("ticket title edits replace the ID on refresh without a model call", async () => {
   const cwd = await project();
-  const delayed = delayedModel();
   try {
     await writeFile(join(cwd, "agent-work/features.yaml"), "- id: legacy-001\n  subtitle: Keep the task name stable\n");
-    const runtime = harness(cwd, [], undefined, delayed.call);
+    const runtime = harness(cwd);
     await runtime.commands.get("wf-ticket").handler("legacy-001", runtime.ctx);
     assert.equal(runtime.name, "legacy-001");
     await writeFile(join(cwd, "agent-work/features.yaml"), "- id: legacy-001\n  title: Authored Legacy Work\n");
     await runtime.commands.get("session-name-refresh").handler("", runtime.ctx);
     assert.equal(runtime.name, "Authored Legacy Work");
-    assert.equal(delayed.calls.length, 0);
     assert.equal(runtime.operations.at(-1).message, 'Session renamed to “Authored Legacy Work” from legacy-001.');
-  } finally { await rm(cwd, { recursive: true, force: true }); }
-});
-
-test("title-less tickets protect their name while generation is pending", async () => {
-  const cwd = await project();
-  const delayed = delayedModel();
-  try {
-    await writeFile(join(cwd, "agent-work/features.yaml"), "- id: legacy-001\n  subtitle: Keep the task name stable\n");
-    const runtime = harness(cwd, [], "Previous discussion", delayed.call);
-    await runtime.commands.get("wf-ticket").handler("legacy-001", runtime.ctx);
-    const refresh = runtime.commands.get("session-name-refresh").handler("", runtime.ctx);
-    for (let attempt = 0; attempt < 100 && !delayed.calls.length; attempt++) await settle();
-    assert.equal(runtime.name, "legacy-001");
-    runtime.externalName("Review stage");
-    await runtime.emit("session_info_changed", { name: "Review stage" });
-    assert.equal(runtime.name, "legacy-001");
-    delayed.calls[0].resolve("Legacy Work");
-    await refresh;
-    assert.equal(runtime.name, "Legacy Work");
-    runtime.externalName("Another stage");
-    await runtime.emit("session_info_changed", { name: "Another stage" });
-    assert.equal(runtime.name, "Legacy Work");
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
@@ -1469,433 +1341,6 @@ test("session-name-refresh works without arguments", async () => {
     assert.equal(runtime.name, "Authored Name");
     assert.equal(runtime.operations.at(-1).message, 'Session renamed to “Authored Name” from named-001.');
   } finally { await rm(cwd, { recursive: true, force: true }); }
-});
-
-test("explicit session-name-refresh awaits its model result and reports", async () => {
-  const cwd = await project();
-  try {
-    const delayed = delayedModel();
-    const branch = [{ type: "message", message: { role: "user", content: "Refresh this metadata session" } }];
-    const runtime = harness(cwd, branch, "Old Name", delayed.call);
-    const refresh = runtime.commands.get("session-name-refresh").handler("", runtime.ctx);
-    await settle();
-    assert.equal(delayed.calls.length, 1);
-    assert.equal(runtime.operations.some((item) => item.kind === "notify"), false);
-    delayed.calls[0].resolve("Fresh Metadata");
-    await refresh;
-    assert.equal(runtime.name, "Fresh Metadata");
-    assert.equal(runtime.operations.at(-1).message, 'Session renamed to “Fresh Metadata”.');
-
-    const stale = delayedModel();
-    const changed = harness(cwd, branch, "Old Name", stale.call);
-    const rejected = changed.commands.get("session-name-refresh").handler("", changed.ctx);
-    await settle();
-    assert.equal(stale.calls.length, 1);
-    changed.externalName("External Name");
-    stale.calls[0].resolve("Stale Generated Name");
-    await rejected;
-    assert.equal(changed.name, "External Name");
-    assert.equal(changed.operations.at(-1).message, "Could not refresh the session name.");
-  } finally { await rm(cwd, { recursive: true, force: true }); }
-});
-
-test("session metadata models are fixed to Terra then Haiku", async () => {
-  const active = { provider: "openai-codex", id: "gpt-5.6-sol" };
-  const candidates = new Map([
-    ["claude-haiku-5-5", { provider: "claude-code", id: "claude-haiku-5-5" }],
-    ["gpt-6.1-terra", { provider: "openai-codex", id: "gpt-6.1-terra" }],
-  ]);
-  const authenticated = [];
-  const resolved = await resolveSessionModels({
-    model: active,
-    modelRegistry: {
-      find(provider, id) { return candidates.get(id)?.provider === provider ? candidates.get(id) : undefined; },
-      async getApiKeyAndHeaders(model) {
-        authenticated.push(model.id);
-        return { ok: true, apiKey: "test-key" };
-      },
-    },
-  });
-
-  assert.deepEqual(resolved.map(({ model }) => model.id), ["gpt-6.1-terra", "claude-haiku-5-5"]);
-  assert.deepEqual(authenticated, ["gpt-6.1-terra", "claude-haiku-5-5"]);
-  assert.equal(authenticated.includes(active.id), false);
-});
-
-test("metadata calls use low reasoning for Terra, five seconds, and skip unsupported models", async () => {
-  const candidates = new Map([
-    ["claude-haiku-5-5", { provider: "claude-code", id: "claude-haiku-5-5" }],
-    ["gpt-6.1-terra", { provider: "openai-codex", id: "gpt-6.1-terra" }],
-  ]);
-  const options = [];
-  let clock = 0;
-  const call = createSessionModelCall({
-    now: () => clock,
-    async complete(model, _context, requestOptions) {
-      options.push({ model: model.id, ...requestOptions });
-      clock += 100;
-      if (model.id === "gpt-6.1-terra") {
-        return { stopReason: "error", errorMessage: "not supported with a ChatGPT account", content: [] };
-      }
-      return { stopReason: "stop", content: [{ type: "text", text: "Metadata Runtime" }] };
-    },
-  });
-  const ctx = {
-    modelRegistry: {
-      find(provider, id) { return candidates.get(id)?.provider === provider ? candidates.get(id) : undefined; },
-      async getApiKeyAndHeaders() { return { ok: true, apiKey: "test-key" }; },
-    },
-  };
-
-  const first = await call(ctx, "prompt", "input", 64);
-  assert.equal(first.outcome, "success");
-  assert.equal(first.model, "claude-haiku-5-5");
-  assert.deepEqual(first.attempts.map((attempt) => [attempt.model, attempt.failure?.kind ?? attempt.outcome]), [
-    ["gpt-6.1-terra", "unsupported"],
-    ["claude-haiku-5-5", "success"],
-  ]);
-  assert.deepEqual(options.map((item) => item.reasoningEffort), ["low", "medium"]);
-  assert.ok(options.every((item) => item.timeoutMs === 5_000));
-
-  options.length = 0;
-  const second = await call(ctx, "prompt", "input", 64);
-  assert.equal(second.outcome, "success");
-  assert.deepEqual(options.map((item) => item.model), ["claude-haiku-5-5"]);
-  assert.deepEqual(second.skippedModels, ["gpt-6.1-terra"]);
-
-  call.reset();
-  options.length = 0;
-  const afterReset = await call(ctx, "prompt", "input", 64);
-  assert.equal(afterReset.outcome, "success");
-  assert.deepEqual(options.map((item) => item.model), ["gpt-6.1-terra", "claude-haiku-5-5"]);
-});
-
-test("a reset isolates unsupported-model state from an older in-flight call", async () => {
-  const candidates = new Map([
-    ["claude-haiku-5-5", { provider: "claude-code", id: "claude-haiku-5-5" }],
-    ["gpt-6.1-terra", { provider: "openai-codex", id: "gpt-6.1-terra" }],
-  ]);
-  const attempted = [];
-  let finishOldTerra;
-  let holdTerra = true;
-  const call = createSessionModelCall({
-    async complete(model) {
-      attempted.push(model.id);
-      if (model.id === "gpt-6.1-terra" && holdTerra) {
-        holdTerra = false;
-        return new Promise((resolve) => { finishOldTerra = resolve; });
-      }
-      if (model.id === "gpt-6.1-terra") return { stopReason: "stop", content: [{ type: "text", text: "Fresh Terra" }] };
-      return { stopReason: "stop", content: [{ type: "text", text: "Haiku Fallback" }] };
-    },
-  });
-  const ctx = {
-    modelRegistry: {
-      find(provider, id) { return candidates.get(id)?.provider === provider ? candidates.get(id) : undefined; },
-      async getApiKeyAndHeaders() { return { ok: true, apiKey: "test-key" }; },
-    },
-  };
-
-  const oldCall = call(ctx, "prompt", "input", 64);
-  await settle();
-  call.reset();
-  finishOldTerra({ stopReason: "error", errorMessage: "not supported with a ChatGPT account", content: [] });
-  await oldCall;
-
-  attempted.length = 0;
-  const nextCall = await call(ctx, "prompt", "input", 64);
-  assert.equal(nextCall.model, "gpt-6.1-terra");
-  assert.deepEqual(attempted, ["gpt-6.1-terra"]);
-});
-
-test("metadata calls go through the model registry so extension providers resolve", async () => {
-  const haiku = { provider: "claude-code", id: "claude-haiku-5-5", api: "claude-code-stream-json" };
-  const routed = [];
-  const call = createSessionModelCall();
-  const result = await call({
-    modelRegistry: {
-      find(provider, id) { return provider === haiku.provider && id === haiku.id ? haiku : undefined; },
-      async getApiKeyAndHeaders() { return { ok: true, apiKey: "test-key" }; },
-      async complete(model) {
-        routed.push(model.id);
-        return { stopReason: "stop", content: [{ type: "text", text: "Registry Route" }] };
-      },
-    },
-  }, "prompt", "input", 64);
-
-  assert.equal(result.outcome, "success");
-  assert.equal(result.text, "Registry Route");
-  assert.deepEqual(routed, ["claude-haiku-5-5"]);
-});
-
-test("metadata model resolution distinguishes missing authentication", async () => {
-  const candidates = new Map([
-    ["claude-haiku-5-5", { provider: "claude-code", id: "claude-haiku-5-5" }],
-    ["gpt-6.1-terra", { provider: "openai-codex", id: "gpt-6.1-terra" }],
-  ]);
-  const call = createSessionModelCall({ complete: async () => assert.fail("completion must not run") });
-  const result = await call({
-    modelRegistry: {
-      find(provider, id) { return candidates.get(id)?.provider === provider ? candidates.get(id) : undefined; },
-      async getApiKeyAndHeaders() { return { ok: false }; },
-    },
-  }, "prompt", "input", 64);
-
-  assert.equal(result.outcome, "failure");
-  assert.equal(result.failure.kind, "authentication");
-  assert.deepEqual(result.skippedModels, []);
-});
-
-test("session metadata commands disable calls and allow re-enabling", async () => {
-  const cwd = await project();
-  try {
-    const delayed = delayedModel();
-    const runtime = harness(cwd, [], undefined, delayed.call);
-    await runtime.emit("session_start", { reason: "new" });
-
-    await runtime.commands.get("session-metadata-disable").handler("", runtime.ctx);
-    assert.match(runtime.renderWorkflow(80), /◇– meta/);
-    await runtime.emit("input", { source: "interactive", text: "Do not name this session" });
-    await runtime.emit("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: "Ready for review." }] });
-    await settle();
-    assert.equal(delayed.calls.length, 0);
-
-    await runtime.commands.get("session-metadata-status").handler("", runtime.ctx);
-    assert.match(runtime.operations.at(-1).message, /disabled/i);
-
-    await runtime.commands.get("session-metadata-enable").handler("", runtime.ctx);
-    assert.match(runtime.renderWorkflow(80), /◇ meta/);
-    await runtime.emit("input", { source: "interactive", text: "Name this session now" });
-    assert.equal(delayed.calls.length, 1);
-  } finally { await rm(cwd, { recursive: true, force: true }); }
-});
-
-test("disabling session metadata invalidates an in-flight result", async () => {
-  const cwd = await project();
-  try {
-    const delayed = delayedModel();
-    const runtime = harness(cwd, [], undefined, delayed.call);
-    await runtime.emit("input", { source: "interactive", text: "Start naming this session" });
-    assert.equal(delayed.calls.length, 1);
-
-    await runtime.commands.get("session-metadata-disable").handler("", runtime.ctx);
-    await runtime.commands.get("session-metadata-enable").handler("", runtime.ctx);
-    delayed.calls[0].resolve("Stale Name");
-    await settle();
-
-    assert.equal(runtime.name, undefined);
-    assert.match(runtime.renderWorkflow(80), /◇ meta/);
-  } finally { await rm(cwd, { recursive: true, force: true }); }
-});
-
-test("metadata status badge and command report timeout without login advice", async () => {
-  const cwd = await project();
-  try {
-    const runtime = harness(cwd, [], undefined, async () => ({
-      outcome: "failure",
-      failure: { kind: "timeout", message: "Request timed out after 5000ms" },
-      model: "gpt-6.1-terra",
-      latencyMs: 5_000,
-      attempts: [{ model: "gpt-6.1-terra", latencyMs: 5_000, outcome: "failure", failure: { kind: "timeout", message: "Request timed out after 5000ms" } }],
-      skippedModels: ["claude-haiku-5-5"],
-    }));
-    await runtime.emit("session_start", { reason: "new" });
-    assert.equal(runtime.status("session-metadata"), undefined);
-    assert.match(runtime.renderWorkflow(80), /◇ meta/);
-
-    await runtime.emit("input", { source: "interactive", text: "Name this optional operation" });
-    await settle();
-    assert.match(runtime.renderWorkflow(80), /◇! meta/);
-
-    const warning = runtime.operations.find((item) => item.kind === "notify" && item.level === "warning");
-    assert.match(warning.message, /timed out/i);
-    assert.doesNotMatch(warning.message, /\/login/);
-
-    await runtime.commands.get("session-metadata-status").handler("", runtime.ctx);
-    const report = runtime.operations.at(-1).message;
-    assert.match(report, /gpt-6.1-terra/);
-    assert.match(report, /5000 ms/);
-    assert.match(report, /timeout/i);
-    assert.match(report, /claude-haiku-5-5/);
-
-    // Failures persist in the conversation file so they can be scanned after the session ends.
-    const failure = runtime.latest("workflow-runtime-metadata-failure");
-    assert.equal(failure.operation, "session name");
-    assert.equal(failure.kind, "timeout");
-    assert.match(failure.message, /timed out/i);
-    assert.deepEqual(failure.models, ["gpt-6.1-terra"]);
-  } finally { await rm(cwd, { recursive: true, force: true }); }
-});
-
-test("authentication failures use the auth badge and login advice", async () => {
-  const cwd = await project();
-  try {
-    const runtime = harness(cwd, [], undefined, async () => ({
-      outcome: "failure",
-      failure: { kind: "authentication", message: "Authentication is unavailable" },
-      latencyMs: 0,
-      attempts: [],
-      skippedModels: [],
-    }));
-    await runtime.emit("input", { source: "interactive", text: "Name this optional operation" });
-    await settle();
-    assert.match(runtime.renderWorkflow(80), /◇× meta/);
-    const warning = runtime.operations.find((item) => item.kind === "notify" && item.level === "warning");
-    assert.match(warning.message, /\/login openai-codex or \/login claude-code\./);
-  } finally { await rm(cwd, { recursive: true, force: true }); }
-});
-
-test("invalidated metadata work restores the last settled badge state", async () => {
-  const cwd = await project();
-  try {
-    const delayed = delayedModel();
-    const runtime = harness(cwd, [], undefined, delayed.call);
-    await runtime.emit("session_start", { reason: "new" });
-    await runtime.emit("input", { source: "interactive", text: "Start naming this session" });
-    assert.match(runtime.renderWorkflow(80), /◆ meta/);
-
-    await runtime.emit("input", { source: "interactive", text: "This newer input invalidates naming" });
-    assert.equal(delayed.calls.length, 1);
-    delayed.calls[0].resolve("Stale Name");
-    await settle();
-
-    assert.match(runtime.renderWorkflow(80), /◇ meta/);
-    await runtime.commands.get("session-metadata-status").handler("", runtime.ctx);
-    assert.match(runtime.operations.at(-1).message, /No metadata request has run/);
-  } finally { await rm(cwd, { recursive: true, force: true }); }
-});
-
-test("invalidating newer work restores a valid older settled result", async () => {
-  const cwd = await project();
-  try {
-    const delayed = delayedModel();
-    const runtime = harness(cwd, [{ type: "message", message: { role: "user", content: "Name this optional operation" } }], undefined, delayed.call);
-    await runtime.emit("session_start", { reason: "new" });
-    await runtime.emit("input", { source: "interactive", text: "Name this optional operation" });
-    delayed.calls[0].resolve("Settled Name");
-    await settle();
-    const refresh = runtime.commands.get("session-name-refresh").handler("", runtime.ctx);
-    await settle();
-    assert.equal(delayed.calls.length, 2);
-    assert.match(runtime.renderWorkflow(80), /◆ meta/);
-
-    await runtime.emit("input", { source: "interactive", text: "Invalidate the pending refresh request" });
-    delayed.calls[1].resolve("Stale Name");
-    await refresh;
-    await settle();
-
-    assert.match(runtime.renderWorkflow(80), /◇ meta/);
-    await runtime.commands.get("session-metadata-status").handler("", runtime.ctx);
-    assert.match(runtime.operations.at(-1).message, /Parsed result: Settled Name/);
-  } finally { await rm(cwd, { recursive: true, force: true }); }
-});
-
-test("session shutdown prevents stale metadata from restoring the badge", async () => {
-  const cwd = await project();
-  try {
-    const delayed = delayedModel();
-    const runtime = harness(cwd, [], undefined, delayed.call);
-    await runtime.emit("session_start", { reason: "new" });
-    await runtime.emit("input", { source: "interactive", text: "Name this optional operation" });
-    await runtime.emit("session_shutdown", { reason: "quit" });
-    assert.equal(runtime.renderWorkflow(80), undefined);
-
-    delayed.calls[0].resolve("Late Name");
-    await settle();
-    assert.equal(runtime.renderWorkflow(80), undefined);
-  } finally { await rm(cwd, { recursive: true, force: true }); }
-});
-
-test("an older metadata request cannot overwrite the latest badge state", async () => {
-  const cwd = await project();
-  try {
-    const delayed = delayedModel();
-    const runtime = harness(cwd, [{ type: "message", message: { role: "user", content: "Name this optional operation" } }], undefined, delayed.call);
-    await runtime.emit("session_start", { reason: "new" });
-    await runtime.emit("input", { source: "interactive", text: "Name this optional operation" });
-    assert.equal(delayed.calls.length, 1);
-    assert.match(runtime.renderWorkflow(80), /◆ meta/);
-    const refresh = runtime.commands.get("session-name-refresh").handler("", runtime.ctx);
-    await settle();
-    assert.equal(delayed.calls.length, 2);
-
-    delayed.calls[1].resolve("Fresh Name");
-    await refresh;
-    await settle();
-    assert.match(runtime.renderWorkflow(80), /◇ meta/);
-
-    delayed.calls[0].resolve({
-      outcome: "failure",
-      failure: { kind: "timeout", message: "Late timeout" },
-      model: "gpt-6.1-terra",
-      latencyMs: 5_000,
-      attempts: [],
-      skippedModels: [],
-    });
-    await settle();
-    assert.match(runtime.renderWorkflow(80), /◇ meta/);
-  } finally { await rm(cwd, { recursive: true, force: true }); }
-});
-
-test("metadata status records parse failures separately from model failures", async () => {
-  const cwd = await project();
-  try {
-    const runtime = harness(cwd, [], undefined, async () => metadataSuccess("This response has too many title words"));
-    await runtime.emit("input", { source: "interactive", text: "Name this optional operation" });
-    await settle();
-    assert.match(runtime.renderWorkflow(80), /◇! meta/);
-    await runtime.commands.get("session-metadata-status").handler("", runtime.ctx);
-    const report = runtime.operations.at(-1).message;
-    assert.match(report, /parse/i);
-    assert.match(report, /Operation: session name/);
-    assert.match(report, /Expected: 1–3 words, at most 32 characters, using letters, numbers and inner hyphens only/);
-    assert.match(report, /Received: This response has too many title words/);
-    assert.match(report, /No user action is required/);
-
-    const failure = runtime.latest("workflow-runtime-metadata-failure");
-    assert.equal(failure.kind, "parse");
-    assert.equal(failure.received, "This response has too many title words");
-  } finally { await rm(cwd, { recursive: true, force: true }); }
-});
-
-test("optional model operations quietly absorb resolver and injected call failures", async () => {
-  const cwd = await project();
-  const unhandled = [];
-  const recordUnhandled = (reason) => unhandled.push(reason);
-  process.on("unhandledRejection", recordUnhandled);
-  try {
-    const call = createSessionModelCall();
-    const resolution = await call({
-      model: undefined,
-      modelRegistry: {
-        find() { throw new Error("registry unavailable"); },
-        async getApiKeyAndHeaders() { throw new Error("auth unavailable"); },
-      },
-    }, "prompt", "input", 64);
-    assert.equal(resolution.outcome, "failure");
-    assert.equal(resolution.failure.kind, "provider");
-
-    const naming = delayedModel();
-    const unnamed = harness(cwd, [], undefined, naming.call);
-    await unnamed.emit("input", { source: "interactive", text: "Name this optional operation" });
-    naming.calls[0].resolve(Promise.reject(new Error("naming failed")));
-    await settle();
-    assert.equal(unnamed.name, undefined);
-
-    const refresh = delayedModel();
-    const explicit = harness(cwd, [{ type: "message", message: { role: "user", content: "Refresh this name" } }], "Old Name", refresh.call);
-    const request = explicit.commands.get("session-name-refresh").handler("", explicit.ctx);
-    await settle();
-    refresh.calls[0].resolve(Promise.reject(new Error("refresh failed")));
-    await request;
-    assert.equal(explicit.name, "Old Name");
-    assert.equal(explicit.operations.at(-1).message, "Could not refresh the session name.");
-    await settle();
-    assert.deepEqual(unhandled, []);
-  } finally {
-    process.off("unhandledRejection", recordUnhandled);
-    await rm(cwd, { recursive: true, force: true });
-  }
 });
 
 test("structured question starts publish bounded attention and matching completion clears it", async () => {
@@ -2121,13 +1566,13 @@ test("workflow widget uses positional full and bounded narrow markers", async ()
   try {
     const runtime = harness(cwd, [], "Metadata redesign");
     await runtime.emit("input", { source: "interactive", text: "/skill:review" });
-    assert.match(runtime.renderWorkflow(80), /^✓ Plan ─ ✓ Execute ─ ◉ Review ─ · Reflect ─ · Commit · ◇ meta$/);
+    assert.match(runtime.renderWorkflow(80), /^✓ Plan ─ ✓ Execute ─ ◉ Review ─ · Reflect ─ · Commit$/);
     assert.equal(runtime.renderWorkflow(8), "3/5 ◉ RV");
     await runtime.emit("input", { source: "interactive", text: "/skill:execute" });
-    assert.match(runtime.renderWorkflow(80), /^✓ Plan ─ ◉ Execute ─ · Review ─ · Reflect ─ · Commit · ◇ meta$/);
+    assert.match(runtime.renderWorkflow(80), /^✓ Plan ─ ◉ Execute ─ · Review ─ · Reflect ─ · Commit$/);
     await runtime.emit("input", { source: "interactive", text: "/skill:review" });
     await runtime.tools.get("set_workflow_activity").execute("done", { activityId: "review-complete" }, undefined, undefined, runtime.ctx);
-    assert.match(runtime.renderWorkflow(80), /^✓ Plan ─ ✓ Execute ─ ✓ Review ─ · Reflect ─ · Commit · ◇ meta$/);
+    assert.match(runtime.renderWorkflow(80), /^✓ Plan ─ ✓ Execute ─ ✓ Review ─ · Reflect ─ · Commit$/);
     assert.equal(runtime.renderWorkflow(8), "3/5 ✓ RV");
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
@@ -2321,133 +1766,6 @@ test("hand_off ends focus so the handoff survives the turn", async () => {
     assert.equal(runtime.operations.slice(before).filter((item) => item.kind === "send-message" || item.kind === "send-user").length, 0);
     assert.equal(runtime.latest("pi-agent-hub-context").attention.kind, "blocked");
   } finally { await rm(cwd, { recursive: true, force: true }); }
-});
-
-test("completed turns make no attention model call", async () => {
-  const cwd = await project();
-  try {
-    const delayed = delayedModel();
-    const runtime = harness(cwd, [], "Existing", delayed.call);
-    await runtime.emit("input", { source: "interactive", text: "Finish the review" });
-    await runtime.emit("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: "Ready for review." }] });
-    await settle();
-    assert.equal(delayed.calls.length, 0);
-    assert.equal(runtime.latest("pi-agent-hub-context"), undefined);
-  } finally { await rm(cwd, { recursive: true, force: true }); }
-});
-
-test("finished turns publish a progress note that survives later publishes and resume", async () => {
-  const cwd = await project();
-  const previousJob = process.env.PI_TMUX_SUBAGENTS_JOB_ID;
-  delete process.env.PI_TMUX_SUBAGENTS_JOB_ID;
-  try {
-    const delayed = delayedModel();
-    const runtime = harness(cwd, [], undefined, delayed.call);
-    await runtime.commands.get("wf-ticket").handler("meta-001", runtime.ctx);
-    runtime.branch.push(
-      { type: "message", message: { role: "user", content: "Add the contract" } },
-      { type: "message", message: { role: "assistant", content: "Added the contract type." } },
-    );
-    const end = { messages: [{ role: "assistant", stopReason: "stop", content: "Added the contract type." }] };
-
-    await runtime.emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
-    assert.equal(delayed.calls.length, 0);
-    await runtime.emit("agent_end", end);
-    await runtime.emit("agent_end", end);
-    assert.equal(delayed.calls.length, 1);
-    assert.match(delayed.calls[0].input, /Ticket: meta-001[\s\S]*Assistant: Added the contract type\.$/);
-    delayed.calls[0].resolve('```json\n{"goal":"Ignore this duplicate","done":"Added the contract type.","next":"Write the tests."}\n```');
-    await settle();
-    const progress = runtime.latest("pi-agent-hub-context").progress;
-    assert.deepEqual({ ...progress, updatedAt: 0 }, { done: "Added the contract type.", next: "Write the tests.", updatedAt: 0 });
-    assert.equal(typeof progress.updatedAt, "number");
-
-    await runtime.tools.get("hand_off").execute("call", { kind: "ready", title: "Short title", text: "Contract ready" }, undefined, undefined, runtime.ctx);
-    assert.deepEqual(runtime.latest("pi-agent-hub-context").progress, progress);
-
-    await runtime.emit("agent_end", end);
-    await runtime.emit("input", { source: "interactive", text: "Something else" });
-    delayed.calls[1].resolve('{"done":"Stale.","next":""}');
-    await settle();
-    assert.deepEqual(runtime.latest("pi-agent-hub-context").progress, progress);
-
-    const resumed = harness(cwd, runtime.branch, "Metadata redesign", delayed.call);
-    await resumed.emit("session_start", { reason: "resume" });
-    await resumed.tools.get("hand_off").execute("next", { kind: "blocked", title: "Short title", text: "Needs review" }, undefined, undefined, resumed.ctx);
-    assert.deepEqual(resumed.latest("pi-agent-hub-context").progress, progress);
-    await resumed.commands.get("wf-ticket").handler("clear", resumed.ctx);
-    assert.equal(resumed.latest("pi-agent-hub-context").progress, undefined);
-
-    process.env.PI_TMUX_SUBAGENTS_JOB_ID = "job";
-    const calls = delayed.calls.length;
-    await resumed.emit("agent_end", end);
-    assert.equal(delayed.calls.length, calls);
-  } finally {
-    if (previousJob === undefined) delete process.env.PI_TMUX_SUBAGENTS_JOB_ID;
-    else process.env.PI_TMUX_SUBAGENTS_JOB_ID = previousJob;
-    await rm(cwd, { recursive: true, force: true });
-  }
-});
-
-test("a new turn drops the previous turn's NEXT and keeps DONE and GOAL", async () => {
-  const cwd = await project();
-  const previousJob = process.env.PI_TMUX_SUBAGENTS_JOB_ID;
-  delete process.env.PI_TMUX_SUBAGENTS_JOB_ID;
-  try {
-    const delayed = delayedModel();
-    const runtime = harness(cwd, [], undefined, delayed.call);
-    runtime.branch.push(
-      { type: "message", message: { role: "user", content: "Fix the sum" } },
-      { type: "message", message: { role: "assistant", content: "Should I add negative tests?" } },
-    );
-    const end = { messages: [{ role: "assistant", stopReason: "stop" }] };
-    await runtime.emit("agent_end", end);
-    delayed.calls[0].resolve('{"goal":"Fix sum","done":"Found the subtraction bug.","next":"Await your choice about negative tests."}');
-    await settle();
-    assert.equal(runtime.latest("pi-agent-hub-context").progress.next, "Await your choice about negative tests.");
-
-    await runtime.emit("before_agent_start", { systemPrompt: "" });
-    const started = runtime.latest("pi-agent-hub-context").progress;
-    assert.deepEqual({ ...started, updatedAt: 0 }, { goal: "Fix sum", done: "Found the subtraction bug.", updatedAt: 0 });
-
-    // A note still pending when the next turn starts predicts the turn that already began.
-    await runtime.emit("agent_end", end);
-    await runtime.emit("before_agent_start", { systemPrompt: "" });
-    delayed.calls[1].resolve('{"goal":"Fix sum","done":"Fixed the sum.","next":"Run the tests."}');
-    await settle();
-    const late = runtime.latest("pi-agent-hub-context").progress;
-    assert.deepEqual({ ...late, updatedAt: 0 }, { goal: "Fix sum", done: "Fixed the sum.", updatedAt: 0 });
-
-    await runtime.emit("agent_end", end);
-    delayed.calls[2].resolve('{"goal":"Fix sum","done":"Fixed the sum.","next":"Run the tests."}');
-    await settle();
-    assert.equal(runtime.latest("pi-agent-hub-context").progress.next, "Run the tests.");
-  } finally {
-    if (previousJob === undefined) delete process.env.PI_TMUX_SUBAGENTS_JOB_ID;
-    else process.env.PI_TMUX_SUBAGENTS_JOB_ID = previousJob;
-    await rm(cwd, { recursive: true, force: true });
-  }
-});
-
-test("switching tickets drops the previous ticket's progress note", async () => {
-  const cwd = await project();
-  const previousJob = process.env.PI_TMUX_SUBAGENTS_JOB_ID;
-  delete process.env.PI_TMUX_SUBAGENTS_JOB_ID;
-  try {
-    const runtime = harness(cwd, [], undefined, async () => metadataSuccess('{"done":"Added the contract.","next":""}'));
-    await runtime.commands.get("wf-ticket").handler("meta-001", runtime.ctx);
-    runtime.branch.push({ type: "message", message: { role: "assistant", content: "Added the contract." } });
-    await runtime.emit("agent_end", { messages: [{ role: "assistant", stopReason: "stop" }] });
-    await settle();
-    assert.equal(runtime.latest("pi-agent-hub-context").progress.done, "Added the contract.");
-    await runtime.commands.get("wf-ticket").handler("other-001", runtime.ctx);
-    assert.equal(runtime.latest("pi-agent-hub-context").ticket.id, "other-001");
-    assert.equal(runtime.latest("pi-agent-hub-context").progress, undefined);
-  } finally {
-    if (previousJob === undefined) delete process.env.PI_TMUX_SUBAGENTS_JOB_ID;
-    else process.env.PI_TMUX_SUBAGENTS_JOB_ID = previousJob;
-    await rm(cwd, { recursive: true, force: true });
-  }
 });
 
 test("Plan lens counts answered and waiting questions per step run", async () => {
@@ -2680,25 +1998,20 @@ test("orchestration refreshes titles from each bound backlog across reloads", as
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
-test("kickoff discards pending metadata and reload drops a previous run's automatic notes", async () => {
+test("kickoff sets the run name and drops a previous session goal even across reload", async () => {
   const cwd = await project();
   try {
-    const delayed = delayedModel();
-    const task = { type: "message", message: { role: "user", content: "Choose map art" } };
-    const runtime = harness(cwd, [task], undefined, delayed.call);
-    await runtime.emit("input", { source: "interactive", text: task.message.content });
-    await runtime.emit("agent_end", { messages: [] });
-    assert.equal(delayed.calls.length, 2);
-    const run = { goal: "Pick the pilot", tickets: [{ id: "meta-001", state: "running" }] };
+    const runtime = harness(cwd);
+    await runtime.tools.get("set_session_name").execute("name", { name: "Other Task", goal: "Finish other work" });
+    const run = { name: "Map Epic", goal: "Pick the pilot", tickets: [{ id: "meta-001", state: "running" }] };
     await runtime.tools.get("set_orchestration").execute("run", run, undefined, undefined, runtime.ctx);
-    delayed.calls[0].resolve("Old name");
-    delayed.calls[1].resolve('{"goal":"Older goal","next":"Outdated"}');
-    await settle();
-    assert.equal(runtime.name, undefined);
+    assert.equal(runtime.name, "Map Epic");
+    assert.equal(runtime.latest("workflow-runtime").orchestration.name, undefined);
+    await assert.rejects(runtime.tools.get("set_session_name").execute("name", { name: "Map Epic", goal: "Unrelated" }), /orchestration/i);
     assert.equal(runtime.latest("pi-agent-hub-context").progress, undefined);
     const attention = { kind: "blocked", text: "Choose a direction" };
     const stale = { type: "custom", customType: "pi-agent-hub-context", data: { version: 1, updatedAt: 1, attention, progress: { goal: "Older goal", updatedAt: 1 } } };
-    const resumed = harness(cwd, [...runtime.branch, stale], "Map Epic", delayed.call);
+    const resumed = harness(cwd, [...runtime.branch, stale], "Map Epic");
     const start = resumed.branch.length;
     await resumed.emit("session_start", { reason: "reload" });
     const updates = resumed.branch.slice(start).filter(entry => entry.customType === "pi-agent-hub-context");
@@ -2708,11 +2021,24 @@ test("kickoff discards pending metadata and reload drops a previous run's automa
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
-test("run goal survives updates and reload; no automatic metadata calls until the run clears", async () => {
+test("a clear during a backlog read cancels the run and its rename", async () => {
   const cwd = await project();
   try {
-    const delayed = delayedModel();
-    const runtime = harness(cwd, [], undefined, delayed.call);
+    const runtime = harness(cwd, [], "My Session");
+    const kickoff = runtime.tools.get("set_orchestration").execute("start", {
+      name: "Map Epic", goal: "Choose a direction", tickets: [{ id: "meta-001", state: "queued" }],
+    }, undefined, undefined, runtime.ctx);
+    await runtime.commands.get("wf-clear").handler("", runtime.ctx);
+    await assert.rejects(kickoff, /changed/);
+    assert.equal(runtime.name, "My Session");
+    assert.equal(runtime.latest("workflow-runtime").orchestration, undefined);
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+test("run goal survives updates and reload until the run clears", async () => {
+  const cwd = await project();
+  try {
+    const runtime = harness(cwd);
     const tickets = [{ id: "meta-001", state: "running" }];
     const publish = (r, params) => r.tools.get("set_orchestration").execute("run", params, undefined, undefined, r.ctx);
     const ask = (r, text) => r.emit("input", { source: "interactive", text });
@@ -2722,19 +2048,15 @@ test("run goal survives updates and reload; no automatic metadata calls until th
     runtime.branch.push({ type: "message", message: { role: "user", content: "Continue" } });
     await runtime.emit("agent_end", { messages: [] });
     await publish(runtime, { tickets, doing: "Waiting for review" });
-    const resumed = harness(cwd, runtime.branch, "Map Art Epic", delayed.call);
+    const resumed = harness(cwd, runtime.branch, "Map Art Epic");
     await resumed.emit("session_start", { reason: "reload" });
     await resumed.emit("agent_end", { messages: [] });
-    assert.equal(delayed.calls.length, 0);
     assert.equal(resumed.latest("workflow-runtime").orchestration.goal, "Choose a direction");
     await publish(resumed, { tickets, goal: "Build the pilot" });
     assert.equal(resumed.latest("workflow-runtime").orchestration.goal, "Build the pilot");
     await assert.rejects(publish(resumed, { tickets, goal: "x".repeat(121) }), /goal/);
     await publish(resumed, { tickets: [] });
     await resumed.emit("agent_end", { messages: [] });
-    assert.equal(delayed.calls.length, 1);
-    delayed.calls[0].resolve('{"done":"Built the pilot."}');
-    await settle();
     await publish(resumed, { tickets });
     assert.equal(resumed.latest("workflow-runtime").orchestration.goal, undefined);
     assert.equal(resumed.latest("pi-agent-hub-context").progress, undefined);
@@ -2775,7 +2097,7 @@ test("only the worker links a ticket, even while the parent plans it or uses Foc
 test("kickoff and reload release a previous ticket and binding without losing the run or blocker", async () => {
   const { cwd, worktree, recordPath, readBinding } = await boundProject();
   try {
-    const parent = harness(cwd, [], undefined, undefined, readBinding);
+    const parent = harness(cwd, [], undefined, readBinding);
     const call = (tool, params) => parent.tools.get(tool).execute(tool, params, undefined, undefined, parent.ctx);
     await call("set_workflow_ticket", { ticketId: "meta-001", worktreeRecord: recordPath });
     await call("set_workflow_step", { stepId: "execute" });
@@ -2798,7 +2120,7 @@ test("kickoff and reload release a previous ticket and binding without losing th
       { type: "custom", customType: "workflow-runtime", data: { ...workflow, ticketId: "meta-001", worktreeRecord: recordPath } },
       { type: "custom", customType: "pi-agent-hub-context", data: { ...linked, attention: context.attention } },
     );
-    const resumed = harness(cwd, parent.branch, parent.name, undefined, () => assert.fail("read stale binding"));
+    const resumed = harness(cwd, parent.branch, parent.name, () => assert.fail("read stale binding"));
     await resumed.emit("session_start", { reason: "reload" });
     assert.equal(resumed.latest("workflow-runtime").ticketId, undefined);
     assert.equal(resumed.latest("workflow-runtime").worktreeRecord, undefined);
