@@ -341,6 +341,33 @@ function applyEffects(
 	}
 }
 
+function detachedForkReset(request: unknown) {
+	if (!request || typeof request !== "object" || Array.isArray(request)
+		|| Object.keys(request).some(key => !["version", "id", "digest", "worktree"].includes(key))) return;
+	const { version, id, digest, worktree } = request as Record<string, unknown>;
+	if (version !== 1 || typeof id !== "string" || !/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(id)
+		|| typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest)) return;
+
+	const updatedAt = Date.now();
+	let cleared: WorktreeLifecycleSnapshot | undefined;
+	if (worktree !== undefined) {
+		if (!worktree || typeof worktree !== "object" || Array.isArray(worktree)
+			|| Object.keys(worktree).some(key => key !== "recordId" && key !== "revision")) return;
+		const { recordId, revision } = worktree as Record<string, unknown>;
+		if (typeof recordId !== "string" || normalizeText(recordId, 128) !== recordId
+			|| typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0 || revision === Number.MAX_SAFE_INTEGER) return;
+		cleared = clearedWorktreeSnapshot({ version: 1, recordId, revision, producer: "rules", updatedAt });
+	}
+	return {
+		version, id, digest,
+		entries: [
+			{ customType: CONTEXT_ENTRY_TYPE, data: contextSnapshot(undefined, undefined, updatedAt, cleared) },
+			{ customType: ENTRY_TYPE, data: withWorkflowDefinition({ updatedAt }) },
+			{ customType: RESET_ENTRY_TYPE, data: { version, id, status: "ready" } },
+		],
+	};
+}
+
 export default function workflowRuntime(
 	pi: ExtensionAPI,
 	dependencies: { readBinding?: typeof readWorktreeBinding } = {},
@@ -353,6 +380,10 @@ export default function workflowRuntime(
 	const capability = { version: 1 as const };
 	const capabilities = globalThis as typeof globalThis & Record<PropertyKey, unknown>;
 	capabilities[RESET_CAPABILITY] = capability;
+	const unsubscribeForkReset = pi.events.on("pi-agent-hub:fork-reset", (request) => {
+		const reply = detachedForkReset(request);
+		if (reply) pi.events.emit("pi-agent-hub:fork-reset-ready", reply);
+	});
 	let forkCompactHandled = false;
 	let state: WorkflowState = {};
 	let ticketContext: TicketContext | undefined;
@@ -1279,6 +1310,7 @@ export default function workflowRuntime(
 		if (ctx.hasUI) ctx.ui.setWidget(ENTRY_TYPE, undefined);
 		syncFocusPulse(false);
 		activeTui = undefined;
+		unsubscribeForkReset();
 		if (capabilities[RESET_CAPABILITY] === capability) delete capabilities[RESET_CAPABILITY];
 	});
 }
