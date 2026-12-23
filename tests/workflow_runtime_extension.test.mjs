@@ -9,9 +9,10 @@ import workflowRuntime from "../extensions/workflow-runtime/index.ts";
 import { applyPlanWidget, PLAN_WIDGET_KEY, PlanWidget } from "../extensions/workflow-runtime/plan-widget.ts";
 import { TodoPanel } from "../extensions/workflow-runtime/todo-panel.ts";
 import { parseWorkflowPlan } from "../extensions/workflow-runtime/workflow-plan.ts";
+import { createEventBus } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 
-function harness(cwd, initialBranch = [], initialName, readBinding) {
+function harness(cwd, initialBranch = [], initialName, readBinding, events = createEventBus()) {
   const handlers = new Map();
   const commands = new Map();
   const shortcuts = new Map();
@@ -62,11 +63,12 @@ function harness(cwd, initialBranch = [], initialName, readBinding) {
     getSessionName() { return name; },
     sendMessage(message, options) { operations.push({ kind: "send-message", message, options }); },
     sendUserMessage(message) { operations.push({ kind: "send-user", message }); },
-    events: { on() {}, emit() {} },
+    events,
   };
   workflowRuntime(pi, { readBinding });
   return {
     branch,
+    events,
     planWidgets,
     // The rendered footer plan line, or undefined when the widget is cleared.
     get planWidget() { return planWidgets.at(-1); },
@@ -269,6 +271,80 @@ test("an orchestration run and a subagent publish only their own lens", async ()
     if (previous === undefined) delete process.env.PI_TMUX_SUBAGENTS_JOB_ID;
     else process.env.PI_TMUX_SUBAGENTS_JOB_ID = previous;
   }
+});
+
+const forkReset = { version: 1, id: "4ebbf00d-35f9-49a2-b513-a79b3432e402", digest: "ab".repeat(32) };
+
+test("historical reset answers synchronously from the prefix without changing the live ticket", async () => {
+  const cwd = await project();
+  try {
+    const source = harness(cwd);
+    await source.commands.get("wf-ticket").handler("meta-001", source.ctx);
+    const before = structuredClone([source.branch, source.operations, source.planWidgets, source.renderWorkflow(100)]);
+    const replies = [];
+    source.events.on("pi-agent-hub:fork-reset-ready", reply => replies.push(reply));
+    const worktree = { recordId: "prefix", revision: 4 };
+    source.events.emit("pi-agent-hub:fork-reset", { ...forkReset, worktree });
+    assert.equal(replies.length, 1);
+    const [context, workflow] = replies[0].entries.map(entry => entry.data);
+    for (const item of [context, context.worktree, workflow]) assert.ok(Number.isFinite(item.updatedAt));
+    assert.deepEqual(replies[0], { ...forkReset, entries: [
+      { customType: "pi-agent-hub-context", data: { version: 1, updatedAt: context.updatedAt, worktree: {
+        version: 1, recordId: "prefix", revision: 5, producer: "rules", updatedAt: context.worktree.updatedAt, cleared: true,
+      } } },
+      { customType: "workflow-runtime", data: { updatedAt: workflow.updatedAt, steps: source.latest("workflow-runtime").steps } },
+      { customType: "workflow-runtime-reset", data: { version: 1, id: forkReset.id, status: "ready" } },
+    ] });
+    assert.deepEqual([source.branch, source.operations, source.planWidgets, source.renderWorkflow(100)], before);
+    source.externalName("Changed");
+    await source.emit("session_info_changed");
+    assert.equal(source.name, "Metadata redesign");
+
+    const copied = [
+      ...source.branch,
+      { type: "custom", customType: "pi-agent-hub-context", data: { version: 1, updatedAt: 10, ticket: { id: "meta-001" },
+        progress: { goal: "Old goal", updatedAt: 10 }, attention: { kind: "question", requestId: "old", text: "Waiting" },
+        worktree: { ...worktree, version: 1, producer: "rules", updatedAt: 10, repositories: [
+          { sourcePath: cwd, worktreePath: cwd, branch: "task", role: "primary", state: "active" },
+        ] } } },
+      { type: "custom", customType: "workflow-runtime", data: { ticketId: "meta-001", heldStep: "execute",
+        orchestration: { doing: "Coordinating", tickets: [{ id: "meta-001", state: "queued" }] }, worktreeRecord: "old" } },
+      ...replies[0].entries.map(entry => ({ type: "custom", ...entry })),
+    ];
+    for (const reason of ["resume", "reload"]) {
+      const child = harness(cwd, copied, "Fork", () => assert.fail("unexpected binding read"));
+      await child.emit("session_start", { reason });
+      child.externalName("Independent");
+      await child.emit("session_info_changed");
+      assert.equal(child.name, "Independent");
+      assert.equal(child.renderWorkflow(100), undefined);
+      assert.equal(child.planWidget, undefined);
+      assert.deepEqual(child.operations, []);
+    }
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+test("historical reset refuses malformed requests and removes its listener on reload", async () => {
+  const events = createEventBus();
+  const replies = [];
+  events.on("pi-agent-hub:fork-reset-ready", reply => replies.push(reply));
+  const load = () => harness("/tmp", [], undefined, undefined, events);
+  const runtime = load();
+  const request = data => events.emit("pi-agent-hub:fork-reset", data);
+  request(null);
+  for (const invalid of [{ version: 2 }, { id: "not-a-uuid" }, { digest: "A".repeat(64) }, { digest: "ab" }, { text: "extra" },
+    { worktree: null }, { worktree: { recordId: " ", revision: 1 } }, { worktree: { recordId: "old", revision: 1, extra: true } },
+    ...[-1, 1.5, "1", Number.MAX_SAFE_INTEGER].map(revision => ({ worktree: { recordId: "old", revision } }))]) {
+    request({ ...forkReset, ...invalid });
+  }
+  await runtime.emit("session_shutdown", { reason: "reload" });
+  request(forkReset);
+  assert.deepEqual(replies, []);
+  load();
+  request(forkReset);
+  assert.equal(replies.length, 1);
+  const context = replies[0].entries[0].data;
+  assert.deepEqual(context, { version: 1, updatedAt: context.updatedAt });
 });
 
 test("compact-fork startup clears inherited producer state before its exact receipt", async () => {
