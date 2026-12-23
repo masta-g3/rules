@@ -2070,7 +2070,12 @@ test("orchestration refreshes titles from each bound backlog across reloads", as
     assert.deepEqual(await publish(reloaded, tickets), ["Event timeline", "Browser history", "Ad hoc"]);
     await assert.rejects(publish(reloaded, [{ ...tickets[0], repoRoot: "engine" }]), /absolute/);
     await reloaded.tools.get("set_orchestration").execute("clear", { tickets: [] }, undefined, undefined, reloaded.ctx);
-    assert.deepEqual(await publish(reloaded, tickets), ["Metadata redesign", "Other ticket", undefined]);
+    const missing = await reloaded.tools.get("set_orchestration").execute("run", { tickets }, undefined, undefined, reloaded.ctx);
+    assert.match(missing.content[0].text, /extra-001.*repoRoot/);
+    assert.doesNotMatch(missing.content[0].text, /meta-001|other-001/);
+    await backlog(engine, "extra-001", "Integration work");
+    await publish(reloaded, [tickets[0], tickets[1], { ...tickets[2], repoRoot: engine }]);
+    assert.deepEqual(await publish(reloaded, tickets), ["Metadata redesign", "Other ticket", "Integration work"]);
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 

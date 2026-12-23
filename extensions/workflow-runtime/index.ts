@@ -911,7 +911,7 @@ export default function workflowRuntime(
 			doing: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: "What the orchestrator is doing now" })),
 			tickets: Type.Array(Type.Object({
 				id: Type.String({ description: "Ticket id like engine-003" }),
-				repoRoot: Type.Optional(Type.String({ description: "Absolute root containing this ticket's agent-work/features.yaml when outside the primary project. Retained by ticket ID." })),
+				repoRoot: Type.Optional(Type.String({ description: "Absolute checkout containing this ticket's agent-work/features.yaml. Use the integration worktree for tickets added there, even in the same repo. Retained by ticket ID." })),
 				fallbackTitle: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_ORCHESTRATION_TITLE, description: "Short title for work without a backlog title" })),
 				state: StringEnum(ORCHESTRATION_STATES),
 				step: Type.Optional(StringEnum(WORKFLOW_DEFINITION.map((step) => step.id))),
@@ -948,7 +948,10 @@ export default function workflowRuntime(
 			}
 			publishContext(currentAttention);
 			const count = orchestration?.tickets.length ?? 0;
-			return { content: [{ type: "text", text: count ? `Orchestration published: ${count} ticket${count === 1 ? "" : "s"}.` : "Orchestration cleared." }], details: { orchestration } };
+			const missing = orchestration?.tickets.filter(ticket => !ticket.title).map(ticket => ticket.id);
+			let text = count ? `Orchestration published: ${count} ticket${count === 1 ? "" : "s"}.` : "Orchestration cleared.";
+			if (missing?.length) text += ` Missing titles: ${missing.join(", ")}. Set repoRoot to the checkout containing each ticket's backlog, or fallbackTitle for work without a backlog title.`;
+			return { content: [{ type: "text", text }], details: { orchestration } };
 		},
 	});
 
