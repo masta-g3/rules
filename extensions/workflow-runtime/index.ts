@@ -43,8 +43,10 @@ import {
 } from "./core.ts";
 import {
 	CONTEXT_ENTRY_TYPE,
+	MAX_ATTENTION,
 	MAX_HAND_OFF_TITLE,
 	MAX_GOAL,
+	MAX_RECOMMENDATION,
 	contextSnapshot,
 	effectiveProjectCwd,
 	handOffAttention,
@@ -727,6 +729,8 @@ export default function workflowRuntime(
 		name: "set_workflow_ticket",
 		label: "Set Workflow Ticket",
 		description: "Set the active workflow ticket shown in the Pi workflow rail.",
+		// Binding validation is async: a sibling set_workflow_step running beside it would invalidate the link.
+		executionMode: "sequential",
 		promptSnippet: "Set the active workflow ticket for the current workflow session",
 		promptGuidelines: [
 			"Use set_workflow_ticket for this session's own ticket. Orchestrators use set_orchestration instead, including during planning.",
@@ -869,8 +873,8 @@ export default function workflowRuntime(
 		parameters: Type.Object({
 			kind: StringEnum(["ready", "blocked"] as const),
 			title: Type.String({ minLength: 1, maxLength: MAX_HAND_OFF_TITLE, description: "The outcome or blocker in one short line" }),
-			text: Type.String({ minLength: 1, description: "What is ready or what blocks progress" }),
-			recommendation: Type.Optional(Type.String({ minLength: 1, description: "The next action you advise" })),
+			text: Type.String({ minLength: 1, maxLength: MAX_ATTENTION, description: `What is ready or what blocks progress, in at most ${MAX_ATTENTION} characters` }),
+			recommendation: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_RECOMMENDATION, description: `The next action you advise, in at most ${MAX_RECOMMENDATION} characters` })),
 			artifact: Type.Optional(Type.String({ minLength: 1, description: "Existing file path or URL holding the evidence" })),
 		}),
 		async execute(toolCallId, params, _signal, _onUpdate, ctx) {

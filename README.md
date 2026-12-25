@@ -46,6 +46,7 @@ Workflow artifacts live under `agent-work/`: backlog state in `features.yaml`, a
 | `skills/write-pr` | Write a concise, visual pull request title and body |
 | `pi/skills/workflow-orchestrator` | Pi-only parent-gated automation for one ticket or an epic, in dependency order across worktrees |
 | `skills/_lib/worktrees.sh` | Exact external agent-worktree create/register/inspect/state/remove operations; uses `AGENT_WORKTREES_DIR` |
+| `skills/_lib/wait_for.sh` | Wait for a background process or condition, with a timeout, instead of polling with `sleep` |
 | `skills/test-coverage` | Analyze test coverage |
 | `skills/docs-health` | Assess durable documentation health |
 

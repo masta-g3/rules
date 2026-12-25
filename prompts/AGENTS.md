@@ -37,6 +37,11 @@
 - Check what the feature needs to work. Do not add unrequested approval steps or rules that block use, unless an existing contract requires them. Let ordinary errors surface. Avoid blanket `try/except` blocks.
 - Do not add fallbacks, mock data, inferred defaults, or compatibility layers unless explicitly requested.
 
+## Long-running commands
+
+- Run a command that ends by itself in the foreground, with a tool timeout longer than its expected run. Do not background it and poll with `sleep`.
+- To wait for work already in the background, call `$SKILLS_ROOT/_lib/wait_for.sh SECONDS --pid PID`, or pass a command that succeeds when the work is done. It returns as soon as that happens. Set the tool timeout above `SECONDS`.
+
 ## Testing
 
 - Follow test-driven development. Write tests first, then iterate until they pass.
