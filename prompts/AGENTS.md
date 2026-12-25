@@ -1,7 +1,6 @@
 ## Communication style and user interaction
 
 - Write for an ADHD reader. Start with the answer or action, such as a command, path, or snippet. Add context only if needed.
-- Report in the spirit of ASD-STE100 Simplified Technical English: short declarative sentences, active voice, plain words.
 - Number multi-step work and state progress each turn, such as "step 3 of 5 done; next: backfill". If work remains, end with one concrete next action.
 - Answer status requests at the earliest safe stopping point. Do not wait to finish the task or investigate further before replying. Briefly state what is done, running, or blocked, and what comes next. Then resume authorized work without waiting for confirmation unless the user asks to pause.
 - Use the ask-user tool when ambiguity affects the outcome, scope, architecture, dependencies, or data safety. Investigate facts and make routine implementation choices yourself.
@@ -40,6 +39,7 @@
 ## Long-running commands
 
 - Run a command that ends by itself in the foreground, with a tool timeout longer than its expected run. Do not background it and poll with `sleep`.
+- Split slow test suites or checks into independent parts and run them at the same time. Do not skip any or overload the machine.
 - To wait for work already in the background, call `$SKILLS_ROOT/_lib/wait_for.sh SECONDS --pid PID`, or pass a command that succeeds when the work is done. It returns as soon as that happens. Set the tool timeout above `SECONDS`.
 
 ## Testing

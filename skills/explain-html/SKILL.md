@@ -29,7 +29,7 @@ Use a design subagent when it would help resolve a difficult design choice, not 
 - For multi-section explainers, let Left/Right arrow keys move between sections. Keep normal scrolling and do not intercept keys when a control has focus.
 - For longer explainers, add a compact linked table of contents.
 - Follow the system's light/dark preference by default; do not add a theme toggle unless requested.
-- Use direct titles, short declarative sentences, active voice, and plain words in the spirit of ASD-STE100 Simplified Technical English. Match the audience's technical level. Define unfamiliar terms and use names consistently.
+- Use direct titles, active voice, and plain words. Match the audience's technical level. Define unfamiliar terms and use names consistently.
 - Make each visual understandable on its own, with clear labels and a takeaway title. Add a caption or legend when needed. Keep code examples short, escape HTML characters, and explain what the reader should notice.
 - End with the main takeaway or decision, without repeating the whole explanation.
 
