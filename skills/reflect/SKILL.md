@@ -39,7 +39,7 @@ Review only docs and sections related to the current work. If reading the releva
 - Describe current state, not history. Include migration, compatibility, or "previously..." notes only when a public contract or operator action depends on them.
 - If guidance fits both a domain doc and `AGENTS.md`, put the details in the domain doc. Add a short pointer in `AGENTS.md` only if agents are likely to miss it.
 - Keep project-local `AGENTS.md` focused on task execution, not session memory. Remove code-inferable guidance rather than moving it to another doc.
-- Update `CONTEXT.md` only when project meaning, audience, stage, assumptions, or terminology changes. Do not add implementation summaries, change history, or general programming terms.
+- Update `CONTEXT.md` only when project meaning, audience, stage, scope, assumptions, or terminology changes, or the user confirms a product decision that outlives the epic. Shipping a feature is not a reason by itself; most tickets leave the file unchanged. If it has a section that collects features or status, do not extend it; propose trimming it with the `context-md` skill.
 - Fix typos, links, paths, formatting, and factual errors in existing docs without asking. Verify facts against reviewed code.
 - Use the structured question tool before changing rules, workflows, project purpose, or promises to users—or when unsure. Show the file, why it needs changing, proposed text, and practical effect. Summarize long edits as before/after. Apply only approved changes.
 

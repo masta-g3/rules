@@ -1,12 +1,14 @@
 ---
 name: context-md
-description: Interview the user to establish project context. Write root CONTEXT.md for initial setup or a major rethink.
+description: Create, revise, or trim root CONTEXT.md. Interviews the user when project purpose or direction is unclear.
 argument-hint: "[optional focus]"
 ---
 
 Create or update only root `CONTEXT.md`. Do not scaffold projects, create tickets, or edit other docs.
 
 If given a focus, investigate and interview only that area.
+
+To trim an existing file without changing its meaning, skip steps 3 and 4. Before removing a fact readers still need, check that its owning doc has it; if none does, ask the user where it belongs. Report what you cut.
 
 ### 1. Investigate
 
@@ -45,13 +47,16 @@ Include only useful sections:
 - Success criteria
 - Operating assumptions
 - Out of scope
+- Lasting decisions: confirmed product choices that outlive one epic and limit future work, one line each
 - Language: project terms, their meanings, and wrong synonyms to avoid
 
 Prefer precise edits over rewrites. Keep good content; remove stale context, generic definitions, and text that merely repeats code. Leave content owned by other docs per [doc routing](../_lib/doc-routing.md).
 
 Agents read `CONTEXT.md` every session. Keep it short enough to read in full; cut sections that would not change an agent's decisions.
 
-Exclude implementation history, temporary notes, file indexes, and architecture details.
+Write only what should still be true after the next several features ship. Keep project stage to one or two lines, and do not add a section for current state or features: each ticket extends it until it hides everything else.
+
+Exclude feature descriptions, changing counts, rollout status, implementation history, temporary notes, file indexes, and architecture details.
 
 ### Output
 

@@ -30,6 +30,7 @@ Be constructive and concise. Deleting a weak addition is a valid fix.
 - Is it too low-level, temporary, or implementation-specific for durable docs?
 - Does it include backward-compatibility, migration, or "previously..." notes that do not affect a real public contract or operator action?
 - Does it belong in `docs/` or `AGENTS.md`, rather than `agent-work/` or nowhere?
+- For `CONTEXT.md`, will it still be true after the next several features ship? Cut feature descriptions, counts, and rollout status, even when the file already has a section for them.
 - For `STRUCTURE.md`, does it prevent a plausible navigation or code-placement mistake? Cut obvious folder descriptions and embedded implementation details.
 
 ### `AGENTS.md` Fit
