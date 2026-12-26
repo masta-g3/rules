@@ -19,7 +19,7 @@ Lock file schema:
 
 When the invoked command includes `--parallel`:
 1. If `agent-work/plans/.file-locks.json` doesn't exist, create it with `{}`
-2. After creating the plan, check the lock file against files in the Context Files section
+2. After creating the plan, check the lock file against files in the Reuse section
 3. Report any conflicts: "⚠ {file} is reserved by {feature-id}"
 4. Informational only — no reservations placed during planning
 
