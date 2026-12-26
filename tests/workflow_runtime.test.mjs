@@ -148,10 +148,13 @@ test("session context bounds attention", () => {
     const attention = { kind: "ready", text: "x".repeat(length) };
     assert.deepEqual(parseContextSnapshot({ version: 1, updatedAt: 1, attention })?.attention, attention);
   }
-  const handoff = { requestId: "a".repeat(64), kind: "ready", text: "Review it", recommendation: "Commit it", artifact: "/tmp/agent  work/validation.md" };
+  const handoff = { requestId: "a".repeat(64), kind: "ready", text: "Review it", recommendation: "Commit it", reply: "Yes, commit it.", artifact: "/tmp/agent  work/validation.md" };
   assert.deepEqual(parseContextSnapshot(contextSnapshot(undefined, handoff, 3))?.attention, handoff);
   assert.equal(parseContextSnapshot({ version: 1, updatedAt: 1, attention: { ...handoff, artifact: "/tmp/\u001b[31mx" } }), undefined);
   assert.equal(parseContextSnapshot({ version: 1, updatedAt: 1, attention: { ...handoff, recommendation: "x".repeat(151) } }), undefined);
+  for (const reply of ["x".repeat(151), " ", 5]) assert.equal(parseContextSnapshot({ version: 1, updatedAt: 1, attention: { ...handoff, reply } }), undefined);
+  const { reply: _reply, ...older } = handoff;
+  assert.deepEqual(parseContextSnapshot({ version: 1, updatedAt: 1, attention: older })?.attention, older);
   const snapshot = { version: 1, updatedAt: 7, ticket: { id: "x-001", subtitle: "Scan context", future: true }, attention: { kind: "ready", text: "Review it" }, future: true };
   assert.deepEqual(parseContextSnapshot(snapshot), { version: 1, updatedAt: 7, ticket: { id: "x-001", subtitle: "Scan context" }, attention: { kind: "ready", text: "Review it" } });
   assert.equal(parseContextSnapshot({ ...snapshot, version: 2 }), undefined);

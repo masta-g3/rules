@@ -1720,7 +1720,7 @@ test("activity passes persist on resume and reset on same-skill reinvocation", a
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
-test("hand_off publishes explicit handoffs with recommendation and evidence", async () => {
+test("hand_off publishes explicit handoffs with recommendation, reply and evidence", async () => {
   const cwd = await project();
   try {
     await mkdir(join(cwd, "agent-work/tickets/meta  001"), { recursive: true });
@@ -1732,6 +1732,7 @@ test("hand_off publishes explicit handoffs with recommendation and evidence", as
       title: "  Send form\n steers ",
       text: "  Send form   supports Steer ",
       recommendation: "Commit,\n then reload",
+      reply: ` Yes,\n commit it. ${"x".repeat(134)} `,
       artifact: "agent-work/tickets/meta  001/validation.md",
     }, undefined, undefined, runtime.ctx);
     const ready = runtime.latest("pi-agent-hub-context").attention;
@@ -1741,6 +1742,7 @@ test("hand_off publishes explicit handoffs with recommendation and evidence", as
       text: "Send form supports Steer",
       title: "Send form steers",
       recommendation: "Commit, then reload",
+      reply: `Yes, commit it. ${"x".repeat(134)}`,
       artifact: join(cwd, "agent-work/tickets/meta  001/validation.md"),
     });
     assert.match(ready.requestId, /^[0-9a-f]{64}$/);
@@ -1751,6 +1753,7 @@ test("hand_off publishes explicit handoffs with recommendation and evidence", as
     assert.equal(blocked.kind, "blocked");
     assert.equal(blocked.artifact, "https://github.com/o/r/pull/1");
     assert.equal(blocked.recommendation, undefined);
+    assert.equal("reply" in blocked, false);
     assert.notEqual(blocked.requestId, ready.requestId);
 
     const resumed = harness(cwd, runtime.branch, "Existing");
@@ -1814,6 +1817,8 @@ test("hand_off rejects invalid input without publishing", async () => {
       [{ kind: "ready", title: "Done", text: "   " }, /text/i],
       [{ kind: "ready", title: "Done", text: "x".repeat(151) }, /text/i],
       [{ kind: "ready", title: "Done", text: "Done", recommendation: "x".repeat(151) }, /recommendation/i],
+      [{ kind: "ready", title: "Done", text: "Done", reply: "x".repeat(151) }, /reply/i],
+      [{ kind: "blocked", title: "Done", text: "Done", reply: " \n " }, /reply/i],
       [{ kind: "ready", title: "Done", text: "Done", artifact: "missing/file.md" }, /artifact.*not found|does not exist/i],
       [{ kind: "ready", title: "Done", text: "Done", artifact: "agent-work/\u001b[31mplans" }, /artifact/i],
       [{ kind: "ready", title: "Done", text: "Done", artifact: `/${"x".repeat(1_024)}` }, /artifact/i],

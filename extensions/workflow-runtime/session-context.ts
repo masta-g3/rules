@@ -17,6 +17,7 @@ export const MAX_ATTENTION_TITLE = 80;
 export const MAX_HAND_OFF_TITLE = 60;
 export const MAX_REQUEST_ID = 64;
 export const MAX_RECOMMENDATION = 150;
+export const MAX_REPLY = 150;
 export const MAX_ARTIFACT = 1_024;
 export const MAX_GOAL = 80;
 const MAX_PROJECT_CWD = 4_096;
@@ -35,6 +36,8 @@ export type SessionAttention = {
 	text: string;
 	title?: string;
 	recommendation?: string;
+	/** What the user would most likely say back, in their own words. */
+	reply?: string;
 	artifact?: string;
 };
 type SessionGoal = { goal: string; updatedAt: number };
@@ -68,7 +71,7 @@ export function rawArtifact(value: unknown): string | undefined {
 
 export async function handOffAttention(
 	toolCallId: string,
-	params: { kind: unknown; title: unknown; text: unknown; recommendation?: unknown; artifact?: unknown },
+	params: { kind: unknown; title: unknown; text: unknown; recommendation?: unknown; reply?: unknown; artifact?: unknown },
 	cwd: string,
 ): Promise<SessionAttention> {
 	if (params.kind !== "ready" && params.kind !== "blocked") throw new Error("hand_off kind must be ready or blocked.");
@@ -80,6 +83,11 @@ export async function handOffAttention(
 	if (params.recommendation !== undefined) {
 		recommendation = normalizeText(params.recommendation, MAX_RECOMMENDATION + 1);
 		if (!recommendation || [...recommendation].length > MAX_RECOMMENDATION) throw new Error(`hand_off recommendation must be 1–${MAX_RECOMMENDATION} characters.`);
+	}
+	let reply: string | undefined;
+	if (params.reply !== undefined) {
+		reply = normalizeText(params.reply, MAX_REPLY + 1);
+		if (!reply || [...reply].length > MAX_REPLY) throw new Error(`hand_off reply must be 1–${MAX_REPLY} characters.`);
 	}
 	let artifact: string | undefined;
 	if (params.artifact !== undefined) {
@@ -94,7 +102,7 @@ export async function handOffAttention(
 		}
 	}
 	const requestId = stableRequestId(toolCallId);
-	return { ...(requestId ? { requestId } : {}), kind: params.kind, text, title, ...(recommendation ? { recommendation } : {}), ...(artifact ? { artifact } : {}) };
+	return { ...(requestId ? { requestId } : {}), kind: params.kind, text, title, ...(recommendation ? { recommendation } : {}), ...(reply ? { reply } : {}), ...(artifact ? { artifact } : {}) };
 }
 
 /** The sentence that asks: the last one ending in a question mark, without the context around it. */
@@ -220,6 +228,8 @@ export function parseContextSnapshot(value: unknown): PiAgentHubContextV1 | unde
 		if (raw.title !== undefined && (!title || title !== raw.title)) return undefined;
 		const recommendation = raw.recommendation === undefined ? undefined : normalizeText(raw.recommendation, MAX_RECOMMENDATION);
 		if (raw.recommendation !== undefined && (!recommendation || recommendation !== raw.recommendation)) return undefined;
+		const reply = raw.reply === undefined ? undefined : normalizeText(raw.reply, MAX_REPLY);
+		if (raw.reply !== undefined && (!reply || reply !== raw.reply)) return undefined;
 		const artifact = raw.artifact === undefined ? undefined : rawArtifact(raw.artifact);
 		if (raw.artifact !== undefined && (!artifact || artifact !== raw.artifact)) return undefined;
 		attention = {
@@ -228,6 +238,7 @@ export function parseContextSnapshot(value: unknown): PiAgentHubContextV1 | unde
 			text,
 			...(title ? { title } : {}),
 			...(recommendation ? { recommendation } : {}),
+			...(reply ? { reply } : {}),
 			...(artifact ? { artifact } : {}),
 		};
 	}
