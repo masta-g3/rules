@@ -20,6 +20,8 @@ After each turn, the parent checks the gate before sending the next phase. Child
 
 Launch each child with `allowNestedSubagents: true` and `nestedAgentAllowlist: ["code-critic", "docs-critic"]`; the allowlist is fixed at launch.
 
+Also launch each child with `notify: true` and `autoStopOnComplete: false`. After a launch or `send`, do other ready work or end your turn; a notice with the child's report wakes you. Keep focus mode off during the run, because it restarts your turn instead of letting it end.
+
 ## Card
 
 The parent owns the run. Only workers link tickets, even for a one-ticket run.
@@ -57,16 +59,16 @@ When a decision affects other tickets, add one line under the epic doc's Decisio
 
 ## Single ticket
 
-After the parent finishes `plan-md`, launch one child at `execute` in the current checkout, or in the worktree that `plan-md` approved. Advance phases with `send(..., wait: true)`. The commit phase follows the commit skill, including any PR.
+After the parent finishes `plan-md`, launch one child at `execute` in the current checkout, or in the worktree that `plan-md` approved. Advance phases with `send`. The commit phase follows the commit skill, including any PR.
 
 ## Multiple tickets
 
 Tickets run in `depends_on` order: a chain runs one at a time, and independent tickets run at once. Run at most 3 children at once, or the user's number.
 
 1. Commit the ticket entries and the epic doc on the start branch, so every ticket branch sees the same backlog and epic doc. Create the integration branch `<epic>-integration` from the start branch in its own worktree with `$SKILLS_ROOT/_lib/worktrees.sh create --integration`, targeting the PR target. Create one worktree per ticket with branch `<ticket-id>`, based on and targeting the integration branch. Use `$SKILLS_ROOT/_lib/worktrees.sh create` (records under `AGENT_WORKTREES_DIR`) and keep each exact record path; reuse Hub-supplied mappings instead.
-2. Launch a background child at `execute` for each approved, ready ticket, up to the limit, with `cwd` set to its worktree and `autoStopOnComplete: false`.
+2. Launch a child at `execute` for each approved, ready ticket, up to the limit, with `cwd` set to its worktree.
 3. Before `execute`, the child merges the integration branch tip into its branch. Before reporting its commit, it merges the tip again and resolves conflicts in its own ticket.
-4. Use `wait` without a `childId` to handle whichever child finishes next. Check its gate, then send its next phase.
+4. For each child in a notice, check its gate, then send its next phase.
 5. After its commit, merge the ticket branch into the integration branch and push. Open the draft PR after the first merge. Then launch or resume tickets that just became ready.
 6. When all tickets are merged, run `code-critic` on the integration diff against the PR target. Send the clear, high-impact findings to one child that fixes them in the integration worktree.
 7. Mark the PR ready. After verifying each ticket merge, use `$SKILLS_ROOT/_lib/worktrees.sh remove` for Rules-owned ticket worktrees following `$SKILLS_ROOT/_lib/worktrees.md`, with the integration worktree as the surviving authored root; use Hub closeout for Hub-owned mappings. Keep the integration worktree until the user merges the PR, then remove it with `--outcome merged` and no `--plan-file`.
