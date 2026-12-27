@@ -11,8 +11,7 @@
 | Deterministic ticket or worktree operations | `skills/_lib/` | Use the helpers rather than duplicating mutation logic in prompts or extensions. See [ticket helpers](../skills/_lib/features-yaml.md) and [worktree helpers](../skills/_lib/worktrees.md). |
 | Reviewer and specialist agents | `agents/` | Pi Markdown sources; generated native Claude/Cursor Markdown and Codex TOML. |
 | Deployment | `sync-prompts.sh`, `bin/stage-prompts.py` | Stage formats and preflight conflicts first; reuse manifest-based sync and prune. Never replace personal skill roots or traverse directory links during retirement. |
-| Pi runtime behavior | `extensions/` | Keep runtime implementation here, not in Pi core; shared skills may conditionally call its tools. Workflow state, ticket-linked naming, and the workflow UI belong to `extensions/workflow-runtime/`. |
-| Portfolio or project dashboard | `bin/pv` | `bin/fv` is an alias, not a separate implementation. |
+| Pi runtime behavior | `extensions/` | Keep runtime implementation here, not in Pi core; shared skills may conditionally call its tools. Workflow state, ticket-linked naming, and the workflow UI belong to `extensions/workflow-runtime/`. See [Workflow runtime](WORKFLOW_RUNTIME.md) for its state, tools and published entries. |
 
 Edit sources here, not deployed copies under harness home directories. `sync-prompts.sh` deploys shared assets and separate Pi-only assets; see [Setup](../README.md#setup).
 
