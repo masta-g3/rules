@@ -1,8 +1,8 @@
 ---
 name: code-critic
 description: Reviews implementation files for AI slop, bloat, and drift from the approved plan. Invoked by the review skill to catch quality issues.
-model: openai-codex/gpt-6.2-sol
-thinking: high
+model: openai-codex/gpt-6.3-astra
+thinking: medium
 tools: read, grep, find, bash
 ---
 

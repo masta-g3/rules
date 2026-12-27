@@ -1,8 +1,8 @@
 ---
 name: plan-critic
 description: Reviews implementation plans for approach, architecture, reuse, and scope. Invoked by the plan-md skill after plan creation to catch issues before implementation.
-model: openai-codex/gpt-6.2-sol
-thinking: high
+model: openai-codex/gpt-6.3-astra
+thinking: medium
 tools: read, grep, find, bash
 ---
 
