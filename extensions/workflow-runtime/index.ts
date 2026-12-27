@@ -19,7 +19,6 @@ import {
 	MAX_ORCHESTRATION_TICKETS,
 	ORCHESTRATION_PR_STATES,
 	ORCHESTRATION_STATES,
-	orchestrationLens,
 	parkedAttention,
 	positionalMarker,
 	setOrchestration,
@@ -32,6 +31,7 @@ import {
 	setWorkflowTicketState,
 	shouldNormalizeWorkflowDefinition,
 	startWorkflowStep,
+	tracksParentStep,
 	transition,
 	unlinkWorkflowTicketState,
 	withWorkflowDefinition,
@@ -1113,8 +1113,8 @@ export default function workflowRuntime(
 				currentAttention = attention;
 				publishContext(attention);
 			}
-			// Once orchestration owns the card, the orchestrator's questions must not reopen the held step.
-			if (state.activeStep === "plan-md" && !orchestrationLens(state)) {
+			// During a run, the orchestrator's questions must not reopen a finished step.
+			if (state.activeStep === "plan-md" && tracksParentStep(state)) {
 				const questions = (event.args as { questions?: Array<{ question?: unknown }> } | undefined)?.questions;
 				const text = Array.isArray(questions) ? normalizeText(questions[0]?.question, 100) : undefined;
 				const requestId = stableRequestId(event.toolCallId);
@@ -1139,7 +1139,7 @@ export default function workflowRuntime(
 		}
 		if (event.toolName !== "tmux_subagent") return;
 		const args = event.args as { action?: unknown; agent?: unknown } | undefined;
-		if (!args || args.action !== undefined || orchestrationLens(state)) return;
+		if (!args || args.action !== undefined || !tracksParentStep(state)) return;
 		const activity = state.activeStep === "plan-md" && args.agent === "plan-critic" ? "reviewing-plan"
 			: state.activeStep === "review" && args.agent === "code-critic" ? "reviewing-implementation"
 			: state.activeStep === "reflect" && args.agent === "docs-critic" ? "reviewing-guidance"

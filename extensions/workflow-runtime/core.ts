@@ -414,6 +414,9 @@ function runTickets(orchestration: WorkflowOrchestration): LensRunTicket[] {
 	}));
 }
 
+// A GitHub pull URL reads as its number; the repository already shows on the card.
+const listHead = (pr: string | undefined) => pr ? { head: boundedText(`PR ${pr.replace(GITHUB_PULL, "#$1")}`) } : {};
+
 function epicLens(orchestration: WorkflowOrchestration): WorkflowLens {
 	const tickets = orchestration.tickets;
 	const count = (state: OrchestrationTicket["state"]) => tickets.filter((ticket) => ticket.state === state).length;
@@ -432,8 +435,7 @@ function epicLens(orchestration: WorkflowOrchestration): WorkflowLens {
 		...(summary ? { summary } : {}),
 		list: {
 			label: "TIX",
-			// A GitHub pull URL reads as its number; the repository already shows on the card.
-			...(orchestration.pr ? { head: boundedText(`PR ${orchestration.pr.replace(GITHUB_PULL, "#$1")}`) } : {}),
+			...listHead(orchestration.pr),
 			items: tickets.filter((_ticket, index) => shown.has(index)).map(ticketItem),
 			before,
 			after: hidden.length - before,
@@ -457,14 +459,20 @@ function ticketLens(orchestration: WorkflowOrchestration, ticket: OrchestrationT
 		...(orchestration.doing ? { doing: orchestration.doing } : {}),
 		stages: WORKFLOW_DEFINITION.map((step, index) => ({ label: step.short, state: active < 0 ? "pending" as const : stageState(index, active) })),
 		...(summary ? { summary } : {}),
+		list: { label: "TIX", ...listHead(orchestration.pr), items: [ticketItem(ticket)], before: 0, after: 0 },
 	};
 }
 
-/** The orchestration lens wins unless the parent is still planning; during a run the parent owns only plan-md. */
+/** A declared run always owns the card. While the parent's own plan-md is unfinished, a run without `doing` reads Planning. */
 export function orchestrationLens(state: WorkflowState): WorkflowLens | undefined {
-	const orchestration = state.orchestration;
-	if (!orchestration || (state.activeStep === "plan-md" && !state.currentStepComplete)) return undefined;
+	if (!state.orchestration) return undefined;
+	const orchestration = tracksParentStep(state) && !state.orchestration.doing ? { ...state.orchestration, doing: "Planning" } : state.orchestration;
 	return orchestration.tickets.length === 1 ? ticketLens(orchestration, orchestration.tickets[0]!) : epicLens(orchestration);
+}
+
+/** Whether the parent's questions and critic launches still move its own step: during a run, only an unfinished plan-md. */
+export function tracksParentStep(state: WorkflowState): boolean {
+	return !state.orchestration || (state.activeStep === "plan-md" && !state.currentStepComplete);
 }
 
 export function workflowLens(state: WorkflowState): WorkflowLens | undefined {
