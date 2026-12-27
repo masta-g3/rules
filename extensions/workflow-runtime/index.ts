@@ -19,7 +19,6 @@ import {
 	MAX_ORCHESTRATION_TICKETS,
 	ORCHESTRATION_PR_STATES,
 	ORCHESTRATION_STATES,
-	orchestrationLens,
 	parkedAttention,
 	positionalMarker,
 	setOrchestration,
@@ -32,6 +31,7 @@ import {
 	setWorkflowTicketState,
 	shouldNormalizeWorkflowDefinition,
 	startWorkflowStep,
+	tracksParentStep,
 	transition,
 	unlinkWorkflowTicketState,
 	withWorkflowDefinition,
@@ -47,6 +47,7 @@ import {
 	MAX_HAND_OFF_TITLE,
 	MAX_GOAL,
 	MAX_RECOMMENDATION,
+	MAX_REPLY,
 	contextSnapshot,
 	effectiveProjectCwd,
 	handOffAttention,
@@ -862,19 +863,21 @@ export default function workflowRuntime(
 	pi.registerTool({
 		name: "hand_off",
 		label: "Hand Off",
-		description: "Tell the user that work is ready for review or blocked, with an optional recommendation and evidence.",
+		description: "Tell the user that work is ready for review or blocked, with an optional recommendation, suggested reply and evidence.",
 		promptSnippet: "Hand finished or blocked work back to the user",
 		promptGuidelines: [
 			"Call hand_off as the final action of a turn that hands work back: kind ready when a requested outcome is ready for review, kind blocked when you cannot continue without the user or an external dependency.",
 			"Do not call hand_off for progress updates or ordinary answers. Use ask_user_question for questions.",
 			"Set title to the outcome or blocker in at most 60 characters, such as 'PR #6 ready: 5 of 7 merged'. The user reads it in a one-line list row, so it must make sense alone; text gives the detail.",
 			"Set recommendation to the next action you advise. Set artifact to an existing file or URL that holds the evidence, such as a plan, validation notes, or a pull request.",
+			"Set reply to what the user would most likely say back, in first person and specific enough to act on, such as 'Yes, commit it and install.'; omit it when there is no likely answer.",
 		],
 		parameters: Type.Object({
 			kind: StringEnum(["ready", "blocked"] as const),
 			title: Type.String({ minLength: 1, maxLength: MAX_HAND_OFF_TITLE, description: "The outcome or blocker in one short line" }),
 			text: Type.String({ minLength: 1, maxLength: MAX_ATTENTION, description: `What is ready or what blocks progress, in at most ${MAX_ATTENTION} characters` }),
 			recommendation: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_RECOMMENDATION, description: `The next action you advise, in at most ${MAX_RECOMMENDATION} characters` })),
+			reply: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_REPLY, description: `The user's likely answer in their own words, in at most ${MAX_REPLY} characters` })),
 			artifact: Type.Optional(Type.String({ minLength: 1, description: "Existing file path or URL holding the evidence" })),
 		}),
 		async execute(toolCallId, params, _signal, _onUpdate, ctx) {
@@ -1110,8 +1113,8 @@ export default function workflowRuntime(
 				currentAttention = attention;
 				publishContext(attention);
 			}
-			// Once orchestration owns the card, the orchestrator's questions must not reopen the held step.
-			if (state.activeStep === "plan-md" && !orchestrationLens(state)) {
+			// During a run, the orchestrator's questions must not reopen a finished step.
+			if (state.activeStep === "plan-md" && tracksParentStep(state)) {
 				const questions = (event.args as { questions?: Array<{ question?: unknown }> } | undefined)?.questions;
 				const text = Array.isArray(questions) ? normalizeText(questions[0]?.question, 100) : undefined;
 				const requestId = stableRequestId(event.toolCallId);
@@ -1136,7 +1139,7 @@ export default function workflowRuntime(
 		}
 		if (event.toolName !== "tmux_subagent") return;
 		const args = event.args as { action?: unknown; agent?: unknown } | undefined;
-		if (!args || args.action !== undefined || orchestrationLens(state)) return;
+		if (!args || args.action !== undefined || !tracksParentStep(state)) return;
 		const activity = state.activeStep === "plan-md" && args.agent === "plan-critic" ? "reviewing-plan"
 			: state.activeStep === "review" && args.agent === "code-critic" ? "reviewing-implementation"
 			: state.activeStep === "reflect" && args.agent === "docs-critic" ? "reviewing-guidance"

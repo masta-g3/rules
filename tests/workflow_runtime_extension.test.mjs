@@ -1720,7 +1720,7 @@ test("activity passes persist on resume and reset on same-skill reinvocation", a
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
-test("hand_off publishes explicit handoffs with recommendation and evidence", async () => {
+test("hand_off publishes explicit handoffs with recommendation, reply and evidence", async () => {
   const cwd = await project();
   try {
     await mkdir(join(cwd, "agent-work/tickets/meta  001"), { recursive: true });
@@ -1732,6 +1732,7 @@ test("hand_off publishes explicit handoffs with recommendation and evidence", as
       title: "  Send form\n steers ",
       text: "  Send form   supports Steer ",
       recommendation: "Commit,\n then reload",
+      reply: ` Yes,\n commit it. ${"x".repeat(134)} `,
       artifact: "agent-work/tickets/meta  001/validation.md",
     }, undefined, undefined, runtime.ctx);
     const ready = runtime.latest("pi-agent-hub-context").attention;
@@ -1741,6 +1742,7 @@ test("hand_off publishes explicit handoffs with recommendation and evidence", as
       text: "Send form supports Steer",
       title: "Send form steers",
       recommendation: "Commit, then reload",
+      reply: `Yes, commit it. ${"x".repeat(134)}`,
       artifact: join(cwd, "agent-work/tickets/meta  001/validation.md"),
     });
     assert.match(ready.requestId, /^[0-9a-f]{64}$/);
@@ -1751,6 +1753,7 @@ test("hand_off publishes explicit handoffs with recommendation and evidence", as
     assert.equal(blocked.kind, "blocked");
     assert.equal(blocked.artifact, "https://github.com/o/r/pull/1");
     assert.equal(blocked.recommendation, undefined);
+    assert.equal("reply" in blocked, false);
     assert.notEqual(blocked.requestId, ready.requestId);
 
     const resumed = harness(cwd, runtime.branch, "Existing");
@@ -1814,6 +1817,8 @@ test("hand_off rejects invalid input without publishing", async () => {
       [{ kind: "ready", title: "Done", text: "   " }, /text/i],
       [{ kind: "ready", title: "Done", text: "x".repeat(151) }, /text/i],
       [{ kind: "ready", title: "Done", text: "Done", recommendation: "x".repeat(151) }, /recommendation/i],
+      [{ kind: "ready", title: "Done", text: "Done", reply: "x".repeat(151) }, /reply/i],
+      [{ kind: "blocked", title: "Done", text: "Done", reply: " \n " }, /reply/i],
       [{ kind: "ready", title: "Done", text: "Done", artifact: "missing/file.md" }, /artifact.*not found|does not exist/i],
       [{ kind: "ready", title: "Done", text: "Done", artifact: "agent-work/\u001b[31mplans" }, /artifact/i],
       [{ kind: "ready", title: "Done", text: "Done", artifact: `/${"x".repeat(1_024)}` }, /artifact/i],
@@ -2158,7 +2163,7 @@ test("only the worker links a ticket, even while the parent plans it or uses Foc
     await input("/skill:focus meta-001");
     assert.ok(parent.latest("workflow-runtime").execution);
     await input("/skill:plan-md meta-001");
-    assert.equal(parent.latest("workflow-runtime").activeStep, "plan-md");
+    assert.equal(parent.latest("workflow-runtime").heldStep, "plan-md");
     assert.equal(await parent.emit("before_agent_start", { systemPrompt: "base" }), undefined);
     assert.equal(parent.planWidget, undefined);
     assert.equal(parent.name, "Map Art Epic");
@@ -2231,8 +2236,10 @@ test("set_orchestration publishes a lens-only entry once the parent's step compl
     const current = () => runtime.latest("workflow-runtime");
     await runtime.emit("input", { source: "interactive", text: "/skill:plan-md meta-001" });
     await orchestrate("o1", { doing: "Running 1 ticket", tickets: [{ id: "meta-001", state: "running", step: "execute", gates: 1 }, { id: "other-001", state: "queued" }] });
-    assert.equal(current().activeStep, "plan-md");
-    assert.equal(current().lens.doing, "Inspecting code");
+    // The run owns the card from the first call, while the parent still plans.
+    assert.deepEqual([current().activeStep, current().heldStep, current().activity.id], [undefined, "plan-md", "inspecting-code"]);
+    assert.equal(current().lens.doing, "Running 1 ticket");
+    assert.equal(current().lens.list.label, "TIX");
     await activity("plan-ready");
     assert.equal(current().activeStep, undefined);
     assert.equal(current().heldStep, "plan-md");
@@ -2244,11 +2251,12 @@ test("set_orchestration publishes a lens-only entry once the parent's step compl
     await reloaded.tools.get("set_workflow_activity").execute("a", { activityId: "plan-ready" }, undefined, undefined, reloaded.ctx);
     assert.equal(reloaded.latest("workflow-runtime").heldStep, "plan-md");
     assert.equal(reloaded.latest("workflow-runtime").lens.doing, "Running 1 ticket");
-    // A new planning step wins again without clearing the snapshot.
+    // A new planning step keeps the run on the card and the step held.
     await reloaded.tools.get("set_workflow_step").execute("plan", { stepId: "plan-md" }, undefined, undefined, reloaded.ctx);
-    assert.equal(reloaded.latest("workflow-runtime").activeStep, "plan-md");
+    assert.equal(reloaded.latest("workflow-runtime").activeStep, undefined);
+    assert.equal(reloaded.latest("workflow-runtime").heldStep, "plan-md");
     assert.equal(reloaded.latest("workflow-runtime").ticketId, undefined);
-    assert.equal(reloaded.latest("workflow-runtime").lens.doing, "Inspecting code");
+    assert.equal(reloaded.latest("workflow-runtime").lens.doing, "Running 1 ticket");
     assert.equal(reloaded.latest("workflow-runtime").orchestration.tickets.length, 2);
     await reloaded.tools.get("set_workflow_activity").execute("a", { activityId: "plan-ready" }, undefined, undefined, reloaded.ctx);
     assert.equal(reloaded.latest("workflow-runtime").lens.list.label, "TIX");
@@ -2284,6 +2292,38 @@ test("orchestrator questions and critic launches keep the orchestration card aft
     assert.equal(current().activeStep, undefined);
     assert.equal(current().heldStep, "plan-md");
     assert.equal(current().lens.list.label, "TIX");
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+test("an orchestrator's planning questions and critic passes are tracked in its held step without changing the run's card", async () => {
+  const cwd = await project();
+  try {
+    const runtime = harness(cwd, [], "Metadata redesign");
+    const current = () => runtime.latest("workflow-runtime");
+    await runtime.emit("input", { source: "interactive", text: "/skill:plan-md meta-001" });
+    await runtime.tools.get("set_orchestration").execute("o1", { tickets: [{ id: "meta-001", state: "queued" }, { id: "other-001", state: "queued" }] }, undefined, undefined, runtime.ctx);
+    const card = current().lens;
+    assert.equal(card.doing, "Planning");
+    await runtime.emit("tool_execution_start", { toolName: "ask_user_question", toolCallId: "q1", args: { questions: [{ question: "Merge now?" }] } });
+    assert.equal(current().activity.id, "clarifying-requirements");
+    assert.equal(current().stepFacts.questions.waiting.text, "Merge now?");
+    await runtime.emit("tool_execution_end", { toolName: "ask_user_question", toolCallId: "q1", result: { details: { answers: [{}] } } });
+    assert.equal(current().stepFacts.questions.waiting, undefined);
+    for (const id of ["t1", "t2"]) await runtime.emit("tool_execution_start", { toolName: "tmux_subagent", toolCallId: id, args: { agent: "plan-critic" } });
+    assert.deepEqual([current().activity.id, current().activity.pass], ["reviewing-plan", 2]);
+    assert.deepEqual([current().activeStep, current().heldStep], [undefined, "plan-md"]);
+    assert.deepEqual(current().lens, card);
+
+    // A reload restores the unfinished step under the card, and keeps counting from where it was.
+    const reloaded = harness(cwd, runtime.branch, runtime.name);
+    await reloaded.emit("session_start", { reason: "reload" });
+    const after = () => reloaded.latest("workflow-runtime");
+    await reloaded.emit("tool_execution_start", { toolName: "tmux_subagent", toolCallId: "t3", args: { agent: "plan-critic" } });
+    assert.deepEqual([after().activity.id, after().activity.pass, after().stepFacts.questions.answered], ["reviewing-plan", 3, 1]);
+    assert.deepEqual([after().activeStep, after().heldStep, after().lens.doing], [undefined, "plan-md", "Planning"]);
+    // Ending the run hands the card back to the step.
+    await reloaded.tools.get("set_orchestration").execute("end", { tickets: [] }, undefined, undefined, reloaded.ctx);
+    assert.deepEqual([after().activeStep, after().heldStep, after().lens.doing, after().lens.pass], ["plan-md", undefined, "Reviewing plan", 3]);
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 

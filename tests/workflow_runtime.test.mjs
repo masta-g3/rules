@@ -148,10 +148,13 @@ test("session context bounds attention", () => {
     const attention = { kind: "ready", text: "x".repeat(length) };
     assert.deepEqual(parseContextSnapshot({ version: 1, updatedAt: 1, attention })?.attention, attention);
   }
-  const handoff = { requestId: "a".repeat(64), kind: "ready", text: "Review it", recommendation: "Commit it", artifact: "/tmp/agent  work/validation.md" };
+  const handoff = { requestId: "a".repeat(64), kind: "ready", text: "Review it", recommendation: "Commit it", reply: "Yes, commit it.", artifact: "/tmp/agent  work/validation.md" };
   assert.deepEqual(parseContextSnapshot(contextSnapshot(undefined, handoff, 3))?.attention, handoff);
   assert.equal(parseContextSnapshot({ version: 1, updatedAt: 1, attention: { ...handoff, artifact: "/tmp/\u001b[31mx" } }), undefined);
   assert.equal(parseContextSnapshot({ version: 1, updatedAt: 1, attention: { ...handoff, recommendation: "x".repeat(151) } }), undefined);
+  for (const reply of ["x".repeat(151), " ", 5]) assert.equal(parseContextSnapshot({ version: 1, updatedAt: 1, attention: { ...handoff, reply } }), undefined);
+  const { reply: _reply, ...older } = handoff;
+  assert.deepEqual(parseContextSnapshot({ version: 1, updatedAt: 1, attention: older })?.attention, older);
   const snapshot = { version: 1, updatedAt: 7, ticket: { id: "x-001", subtitle: "Scan context", future: true }, attention: { kind: "ready", text: "Review it" }, future: true };
   assert.deepEqual(parseContextSnapshot(snapshot), { version: 1, updatedAt: 7, ticket: { id: "x-001", subtitle: "Scan context" }, attention: { kind: "ready", text: "Review it" } });
   assert.equal(parseContextSnapshot({ ...snapshot, version: 2 }), undefined);
@@ -1110,17 +1113,26 @@ test("a single-ticket orchestration lens shows the runner's rail with explicit g
     doing: "Waiting for review",
     stages: [{ label: "PL", state: "done" }, { label: "EX", state: "done" }, { label: "RV", state: "active" }, { label: "RF", state: "pending" }, { label: "CM", state: "pending" }],
     summary: "2 gates ✓",
+    list: { label: "TIX", items: [{ state: "active", text: "w-002  RV" }], before: 0, after: 0 },
   });
   assert.equal(lens({ id: "w-002", state: "parked", step: "execute", gates: 1, note: "Which?" }).summary, "1 gate ✓ · parked");
   assert.equal(lens({ id: "w-002", state: "running", step: "execute" }).summary, undefined);
   assert.ok(lens({ id: "w-002", state: "committed", commit: "abc1234" }).stages.every((stage) => stage.state === "done"));
 });
 
-test("an active incomplete parent step keeps its own lens; a completed one yields to orchestration", () => {
+test("a declared run owns the lens in every parent step, and says Planning only while plan-md is unfinished", () => {
   const orchestration = setOrchestration(undefined, { doing: "Running", tickets: [{ id: "o-001", state: "running", step: "execute" }, { id: "o-002", state: "queued" }] }, "seed");
   const planning = withWorkflowDefinition({ activeStep: "plan-md", activity: { id: "writing-plan", label: "Writing plan" }, orchestration });
-  assert.equal(planning.activeStep, "plan-md");
-  assert.equal(planning.lens.doing, "Writing plan");
+  assert.deepEqual([planning.activeStep, planning.heldStep, planning.activity.id], [undefined, "plan-md", "writing-plan"]);
+  assert.equal(planning.lens.doing, "Running");
+  assert.deepEqual(planning.lens.run.tickets.map((ticket) => ticket.id), ["o-001", "o-002"]);
+  const { doing: _doing, ...silent } = orchestration;
+  const step = startWorkflowStep({ orchestration: silent }, "plan-md");
+  assert.equal(withWorkflowDefinition(step).lens.doing, "Planning");
+  assert.equal(withWorkflowDefinition(step).orchestration.doing, undefined);
+  assert.equal(withWorkflowDefinition(setWorkflowActivity(step, "plan-ready")).lens.doing, undefined);
+  const single = withWorkflowDefinition({ ...step, orchestration: { tickets: [silent.tickets[1]] } }).lens;
+  assert.deepEqual([single.doing, single.list.items, single.run], ["Planning", [{ state: "pending", text: "o-002  queued" }], undefined]);
   const ready = withWorkflowDefinition(setWorkflowActivity({ ...startWorkflowStep({ orchestration }, "plan-md") }, "plan-ready"));
   assert.equal(ready.activeStep, undefined);
   assert.equal(ready.heldStep, "plan-md");
