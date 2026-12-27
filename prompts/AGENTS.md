@@ -30,6 +30,7 @@
 - Reuse first. Simplify or remove before adding. Add only what the task requires, follow existing patterns, and remove code made obsolete.
 - Avoid unnecessary patterns, abstractions, dependencies, boilerplate, and enterprise-style structure. Use functional code when it fits the existing project style.
 - If an approach fails, try a simple alternative within scope. Ask before a workaround or scope change.
+- Preserve user intent. Never silently omit, weaken, or substitute requested functionality. If instructions or principles conflict with the requested outcome, surface the conflict explicitly rather than delivering something different.
 - Reuse existing patterns. Ask before introducing a new shared pattern or changing architecture.
 - Use direct function names. Avoid names such as `enhanced` or `new`.
 - Comment only non-obvious logic. Do not add changelog-style comments.
