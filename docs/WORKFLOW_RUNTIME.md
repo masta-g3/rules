@@ -37,7 +37,7 @@ The runtime works without Hub. It publishes two custom Pi entries: `workflow-run
 
 - The runtime reads the linked plan file into memory for the footer plan line, the checklist drawer and the lens. The `workflow-runtime` entry does not carry the plan. On resume it reads the file again, ignores a `plan` in an older entry, and appends one entry only when the result differs from the saved one.
 - At Plan ready for a linked ticket, the agent sees how many tasks and acceptance criteria were found, or a warning when the plan could not be read. Warnings about missing phases, skipped tasks or labels over 100 characters do not block the step.
-- Activities change through explicit transitions and exact tool starts. Plan questions publish clarification unless a critic review is underway. A step-matched tmux critic launch publishes review and raises the pass count; tmux management actions do nothing.
+- Activities change through explicit transitions and exact tool starts. Plan questions publish clarification while they are open, unless a critic review is underway; once answered or dismissed, the previous activity returns. A step-matched tmux critic launch publishes review and raises the pass count; tmux management actions do nothing.
 - A ready `hand_off` restores the done label (Plan ready, Review complete, Reflection complete) only if the step already reached it.
 - Execute has no activities. Its position comes only from the plan file.
 

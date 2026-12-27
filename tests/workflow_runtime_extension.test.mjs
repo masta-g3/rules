@@ -1473,6 +1473,57 @@ test("Plan question starts retain clarification activity and question attention"
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
+test("an answered Plan question returns to the activity before it", async () => {
+  const cwd = await project();
+  try {
+    const runtime = harness(cwd, [], "Metadata redesign");
+    const current = () => runtime.latest("workflow-runtime");
+    const publish = (activityId) => runtime.tools.get("set_workflow_activity").execute("a", { activityId }, undefined, undefined, runtime.ctx);
+    const ask = (id) => runtime.emit("tool_execution_start", { toolCallId: id, toolName: "ask_user_question", args: { questions: [{ question: "Scope?" }] } });
+    const answer = (id, isError = false) => runtime.emit("tool_execution_end", { toolCallId: id, toolName: "ask_user_question", isError });
+    await runtime.emit("input", { source: "interactive", text: "/skill:plan-md meta-001" });
+    await publish("writing-plan");
+    for (const isError of [false, true]) {
+      await ask("q1");
+      assert.equal(current().activity.id, "clarifying-requirements");
+      await answer("q1", isError);
+      assert.equal(current().activity.id, "writing-plan");
+    }
+
+    // An activity published while the question was open stays.
+    await ask("q2");
+    await publish("updating-plan");
+    await answer("q2");
+    assert.equal(current().activity.id, "updating-plan");
+
+    // A finished plan is finished again after the answer.
+    await publish("plan-ready");
+    await ask("q3");
+    assert.equal(current().currentStepComplete, undefined);
+    await answer("q3");
+    assert.deepEqual([current().activity.id, current().currentStepComplete], ["plan-ready", true]);
+
+    // So does clarification the agent published itself, and a later question starts from what was published last.
+    await ask("q5");
+    await publish("clarifying-requirements");
+    await answer("q5");
+    assert.deepEqual([current().activity.id, current().currentStepComplete], ["clarifying-requirements", undefined]);
+    await publish("plan-ready");
+    await ask("q6");
+    await publish("writing-plan");
+    await ask("q7");
+    await answer("q7");
+    assert.deepEqual([current().activity.id, current().currentStepComplete], ["writing-plan", undefined]);
+
+    // A question that a reload closed goes back too.
+    await publish("writing-plan");
+    await ask("q4");
+    const reloaded = harness(cwd, runtime.branch, runtime.name);
+    await reloaded.emit("session_start", { reason: "resume" });
+    assert.equal(reloaded.latest("workflow-runtime").activity.id, "writing-plan");
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
 test("session start clears only restored request-backed question attention", async () => {
   const cwd = await project();
   try {

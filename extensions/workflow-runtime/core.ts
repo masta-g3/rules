@@ -54,7 +54,7 @@ export type WorkflowPlanDisplay = {
 
 export type WorkflowCommitFact = { repo: string; hash: string; subject: string };
 export type WorkflowStepFacts = {
-	questions?: { answered: number; waiting?: { count: number; text: string; requestId: string } };
+	questions?: { answered: number; waiting?: { count: number; text: string; requestId: string; before?: Pick<WorkflowState, "activity" | "currentStepComplete"> } };
 	commits?: WorkflowCommitFact[];
 	closeout?: { archived?: true; ticketDone?: true };
 	pushed?: true;
@@ -554,13 +554,29 @@ export function setWorkflowActivity(state: WorkflowState, activityId: string, it
 	// Terminal publishes are counted too, so a ready hand-back can restore a done label this step run reached.
 	if (definition.review || definition.terminal) passes[activityId] = (passes[activityId] ?? 0) + 1;
 	const pass = definition.review ? (passes[activityId] ?? 1) : undefined;
+	// Newer than an open question's snapshot, so its answer must not bring the older activity back.
+	const questions = state.stepFacts?.questions;
+	const stepFacts = {
+		...(questions?.waiting?.before ? { questions: { ...questions, waiting: { ...questions.waiting, before: undefined } } } : {}),
+		...(activityId === "pushing-changes" ? { pushed: true as const } : {}),
+	};
 	return {
 		...state,
-		...(activityId === "pushing-changes" ? { stepFacts: { ...state.stepFacts, pushed: true as const } } : {}),
+		...(Object.keys(stepFacts).length ? { stepFacts: { ...state.stepFacts, ...stepFacts } } : {}),
 		...(stepItems ? { stepItems } : {}),
 		activityPasses: passes,
 		activity: { id: definition.id, label: definition.label, ...(pass && pass > 1 ? { pass } : {}) },
 		currentStepComplete: definition.terminal ? true : undefined,
+	};
+}
+
+/** Closes the open Plan question: the step goes back to what it was doing, unless another activity was published meanwhile. */
+export function closePlanQuestion(state: WorkflowState, answered: number): WorkflowState {
+	const before = state.stepFacts?.questions?.waiting?.before;
+	return {
+		...state,
+		...(before ? { activity: before.activity, currentStepComplete: before.currentStepComplete } : {}),
+		stepFacts: { ...state.stepFacts, questions: { answered } },
 	};
 }
 

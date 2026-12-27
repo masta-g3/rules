@@ -24,6 +24,7 @@ import {
 	setOrchestration,
 	recoverFocus,
 	setWorkflowActivity,
+	closePlanQuestion,
 	restoreReachedDone,
 	MAX_STEP_ITEM_TEXT,
 	MAX_STEP_ITEMS,
@@ -1119,7 +1120,8 @@ export default function workflowRuntime(
 				const text = Array.isArray(questions) ? normalizeText(questions[0]?.question, 100) : undefined;
 				const requestId = stableRequestId(event.toolCallId);
 				const answered = state.stepFacts?.questions?.answered ?? 0;
-				const waiting = text && requestId ? { count: questions!.length, text, requestId } : undefined;
+				const before = state.stepFacts?.questions?.waiting?.before ?? { activity: state.activity, currentStepComplete: state.currentStepComplete };
+				const waiting = text && requestId ? { count: questions!.length, text, requestId, before } : undefined;
 				// A question during critic review keeps the critic stage; earlier questions publish clarification.
 				const critic = WORKFLOW_ACTIVITIES["plan-md"].some((item) => (item.stage === "audit" || item.stage === "revise") && item.id === state.activity?.id);
 				const base = critic ? state : setWorkflowActivity(state, "clarifying-requirements");
@@ -1157,8 +1159,7 @@ export default function workflowRuntime(
 			// Only the open call of this Plan run counts; a step change already reset the facts.
 			const questions = state.stepFacts?.questions;
 			if (requestId && questions?.waiting?.requestId === requestId) {
-				const answered = questions.answered + (event.isError ? 0 : questions.waiting.count);
-				state = setState(pi, ctx, { ...state, stepFacts: { ...state.stepFacts, questions: { answered } } });
+				state = setState(pi, ctx, closePlanQuestion(state, questions.answered + (event.isError ? 0 : questions.waiting.count)));
 			}
 		}
 		const pending = pendingCommitCalls.get(event.toolCallId);
@@ -1260,7 +1261,7 @@ export default function workflowRuntime(
 		// Like request-backed question attention, an open question cannot survive the process boundary.
 		const staleWaiting = latest.state.stepFacts?.questions?.waiting !== undefined;
 		const restored = staleWaiting
-			? { ...latest, state: { ...latest.state, stepFacts: { ...latest.state.stepFacts, questions: { answered: latest.state.stepFacts!.questions!.answered } } } }
+			? { ...latest, state: closePlanQuestion(latest.state, latest.state.stepFacts!.questions!.answered) }
 			: latest;
 		const boundaryReason = compactForkStartup ? "fork" : event.reason;
 		const result = transition(restored.state, { type: "session-boundary", reason: boundaryReason });
