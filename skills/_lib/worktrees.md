@@ -50,9 +50,11 @@ Inspection does not update record state. The `state` command accepts only `await
 
 ## Closeout
 
-This helper's cleanup requires a surviving ticket in `agent-work/features.yaml` and its archived plan. If these do not exist, report the blocker rather than inventing a ticket or bypassing cleanup checks.
+Tracked work requires a surviving ticket in `agent-work/features.yaml` and its archived plan. If either is missing, report the blocker. Never invent a ticket or treat missing records as proof that work was standalone.
 
-1. Confirm tracked plan and ticket updates are committed. Before the merge handoff, run:
+Integration records and approved standalone tasks have no ticket plan of their own. For standalone work, use an unnumbered name such as `win-sync` with `--ticket` at creation or registration. Names ending in a hyphen and digits cannot use `--standalone`.
+
+1. For tracked work, confirm plan and ticket updates are committed. Before the merge handoff, run:
 
    ```bash
    "$SKILLS_ROOT/_lib/worktrees.sh" state --record /absolute/worktree.json \
@@ -68,7 +70,7 @@ This helper's cleanup requires a surviving ticket in `agent-work/features.yaml` 
    ```
 
 4. Ask whether integration is complete and cleanup is approved. Until then, retain the worktree and record `awaiting-merge` or `cleanup-pending`. Workflow completion, merge outcome, and cleanup are independent states. The helper trusts the declared merge outcome; it does not verify integration into the target.
-5. After confirmation, update the surviving source checkout's ticket `plan_file` and verify its canonical archived plan exists. Skip this for an integration record and omit `--plan-file`. Then run:
+5. After confirmation, update the surviving source checkout's ticket `plan_file` and verify its canonical archived plan exists. For an integration record, omit `--plan-file`. For standalone work, replace `--plan-file <path>` with `--standalone`, including on existing records. All other cleanup checks still apply. Example for a tracked ticket:
 
    ```bash
    "$SKILLS_ROOT/_lib/worktrees.sh" remove --record /absolute/worktree.json \
@@ -77,4 +79,4 @@ This helper's cleanup requires a surviving ticket in `agent-work/features.yaml` 
    ```
 
    Use `discarded` only for an explicitly approved discard. The helper verifies artifact dispositions, deletes only those approved local artifacts, and uses ordinary Git worktree removal. It does not copy artifacts, force removal, scan for worktrees, or delete branches.
-6. If removal or safe `git branch -d` refuses, retain the worktree and report the blocker. Do not force removal, stash changes to bypass checks, use `rm -rf`, or use `branch -D`. After successful cleanup, the durable record remains and its `authoredRoot` points to the surviving source checkout.
+6. The helper removes the checkout, not the branch. If removal refuses, retain the worktree. If a subsequent safe `git branch -d` refuses, retain the branch. Report either blocker. Do not force removal, stash changes to bypass checks, use `rm -rf`, or use `branch -D`. After successful cleanup, the durable record remains and its `authoredRoot` points to the surviving source checkout.

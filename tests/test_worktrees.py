@@ -239,6 +239,49 @@ def test_remove_verifies_surviving_handoff_before_artifact_or_worktree_deletion(
     assert (source / plan).exists()
 
 
+def test_standalone_cleanup_is_explicit_and_keeps_safety_checks(tmp_path):
+    source = repo(tmp_path)
+    made = json.loads(run("create", "--ticket", "win-sync", "--root", tmp_path / "records",
+        "--repo", spec(label="app", source=str(source), branch="win-sync", base="main", target="main", role="primary")).stdout)
+    tree = Path(made["authoredRoot"])
+    args = ["remove", "--record", made["recordPath"], "--outcome", "discarded", "--artifact-dispositions", "[]"]
+    assert "--plan-file" in run(*args, "--authored-root", source, check=False).stderr
+    args.append("--standalone")
+    assert "surviving primary" in run(*args, "--authored-root", tree, check=False).stderr
+    args.extend(["--authored-root", source])
+    assert run(*args, "--plan-file", "agent-work/history/fake.md", check=False).returncode
+    (tree / "README").write_text("edited")
+    assert "Tracked changes" in run(*args, check=False).stderr
+    git(tree, "restore", "README")
+    (tree / "notes").touch()
+    assert "Unresolved local artifacts" in run(*args, check=False).stderr
+    (tree / "notes").unlink()
+    done = json.loads(run(*args).stdout)
+    assert done["state"] == "cleaned" and not tree.exists()
+    assert done["authoredRoot"] == str(source.resolve()) and "archivedPlanFile" not in done
+    git(source, "rev-parse", "--verify", "refs/heads/win-sync")
+
+
+@pytest.mark.parametrize("ticket,backlog", [
+    ("ticket-001", "- id: ticket-001\n  plan_file: agent-work/history/task.md\n"),
+    ("ticket-9", None),
+    ("legacy", "- id: legacy\n  plan_file:\n"),
+    ("legacy", "- title: Old task\n  id: Legacy # no plan\n"),
+])
+def test_standalone_cannot_override_ticket_closeout(tmp_path, ticket, backlog):
+    source = repo(tmp_path)
+    if backlog is not None:
+        (source / "agent-work").mkdir()
+        (source / "agent-work/features.yaml").write_text(backlog)
+    made = json.loads(run("create", "--ticket", ticket, "--root", tmp_path / "records",
+        "--repo", spec(label="app", source=str(source), branch="task", base="main", target="main", role="primary")).stdout)
+    path = Path(made["recordPath"])
+    result = run("remove", "--record", path, "--outcome", "discarded", "--standalone",
+        "--artifact-dispositions", "[]", "--authored-root", source, check=False)
+    assert result.returncode and "cannot use --standalone" in result.stderr
+    assert json.loads(path.read_text())["terminalOutcome"] is None and Path(made["authoredRoot"]).exists()
+
+
 def test_integration_worktree_closes_without_a_ticket_plan(tmp_path):
     source = repo(tmp_path)
     made = json.loads(run("create", "--ticket", "epic-integration", "--integration", "--root", tmp_path / "records",

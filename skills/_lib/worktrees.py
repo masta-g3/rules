@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["PyYAML>=6.0,<7"]
+# ///
 """Exact, portable worktree records for agent-owned task worktrees."""
 
 from __future__ import annotations
@@ -17,6 +21,8 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+
+from features_yaml import ID_PATTERN, load_features
 
 VERSION = 1
 OWNER = "rules"
@@ -436,10 +442,21 @@ def ticket_plan_file(feature_text: str, ticket: str) -> str | None:
     return None
 
 
-def verify_surviving_handoff(record: dict, authored_value: str, plan_file: str | None) -> Path:
+def validate_standalone(record: dict) -> None:
+    ticket = record["ticket"]
+    if "kind" in record or not TICKET.fullmatch(ticket) or ID_PATTERN.fullmatch(ticket):
+        fail("Numbered tickets and special worktrees cannot use --standalone")
+    primary = next(item for item in record["repositories"] if item["role"] == "primary")
+    features = Path(primary["source"]) / "agent-work/features.yaml"
+    if features.exists() and any(str(item.get("id")).lower() == ticket.lower() for item in load_features(str(features))):
+        fail("Backlog tickets cannot use --standalone")
+
+
+def verify_surviving_handoff(record: dict, authored_value: str, plan_file: str | None, standalone: bool) -> Path:
     authored = absolute(authored_value, "authored root")
     primary = next(item for item in record["repositories"] if item["role"] == "primary")
     if authored != Path(primary["source"]): fail("Authored root must be the surviving primary source checkout")
+    if standalone: return authored
     # An integration branch owns no ticket; its tickets' plans close with their own worktrees.
     if record.get("kind") == "integration":
         if plan_file: fail("Integration worktrees have no plan file")
@@ -467,6 +484,7 @@ def remove(args: argparse.Namespace) -> dict:
     with locked(path):
         record = load(path)
         validate_record_location(path, record["repositories"])
+        if args.standalone: validate_standalone(record)
         existing_outcome = record.get("terminalOutcome")
         if existing_outcome is not None and existing_outcome != args.outcome:
             fail(f"Closeout outcome is already {existing_outcome} and cannot change to {args.outcome}")
@@ -488,7 +506,7 @@ def remove(args: argparse.Namespace) -> dict:
                 repo["issue"] = None
         save(path, record)
         try:
-            authored = verify_surviving_handoff(record, args.authored_root, args.plan_file)
+            authored = verify_surviving_handoff(record, args.authored_root, args.plan_file, args.standalone)
         except ValueError as exc:
             record["issue"] = str(exc)[:MAX_TEXT]
             for repo in record["repositories"]:
@@ -553,7 +571,10 @@ def parser() -> argparse.ArgumentParser:
         item.set_defaults(run=create if name == "create" else register)
     item = subs.add_parser("inspect", aliases=["verify"]); item.add_argument("--record", required=True); item.set_defaults(run=inspect_record)
     item = subs.add_parser("state"); item.add_argument("--record", required=True); item.add_argument("--state", required=True); item.add_argument("--reason"); item.set_defaults(run=set_state)
-    item = subs.add_parser("remove"); item.add_argument("--record", required=True); item.add_argument("--outcome", required=True); item.add_argument("--artifact-dispositions"); item.add_argument("--authored-root", required=True); item.add_argument("--plan-file"); item.set_defaults(run=remove)
+    item = subs.add_parser("remove"); item.add_argument("--record", required=True); item.add_argument("--outcome", required=True); item.add_argument("--artifact-dispositions"); item.add_argument("--authored-root", required=True); item.set_defaults(run=remove)
+    handoff = item.add_mutually_exclusive_group()
+    handoff.add_argument("--plan-file")
+    handoff.add_argument("--standalone", action="store_true", help="Close an unnumbered ad hoc task without a ticket plan")
     return result
 
 
