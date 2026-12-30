@@ -12,6 +12,7 @@ The runtime works without Hub. It publishes two custom Pi entries: `workflow-run
 - The current marker is `◉` while active and `✓` after Plan, Review or Reflect publishes its terminal activity. Full rails show glyph plus label (`✓ Plan ─ ◉ Execute`); narrow rails show `N/5 <marker> <short>`.
 - After Commit finishes every required repository commit and the feature and plan closeout, the guarded `complete_workflow` tool keeps `✓✓✓✓✓` and `Commit complete` until a new step or ticket, `/wf-clear` or manual dismissal. A failed or blocked Commit stays active.
 - The runtime owns the ordered display definition. Every `workflow-runtime` entry carries the five step ids, short codes and labels, the active state, and `updatedAt`, the time of the state change. Consumers render that order instead of keeping their own list.
+- The step, ticket, goal and plan belong to the branch of the conversation. When Pi moves to another branch (`session_tree`), Rules restores that branch's own before the next turn, or clears them when it has none. A move never renames the session, restarts Focus or brings back an ordinary request.
 - Resuming an active workflow whose entry has an older definition writes one normalized entry. Inactive sessions and current entries get none.
 
 ## Focus mode

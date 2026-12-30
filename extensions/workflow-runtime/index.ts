@@ -531,7 +531,8 @@ export default function workflowRuntime(
 	const selectTicket = async (
 		ctx: ExtensionContext,
 		ticketId: string,
-		rename = true,
+		// "title" renames only to the ticket's own title; "never" keeps the session's name.
+		naming: "always" | "title" | "never" = "always",
 		attention?: typeof currentAttention,
 		publish = true,
 	) => {
@@ -545,14 +546,14 @@ export default function workflowRuntime(
 		const previousTicketName = ticketContext?.id === ticketId ? ticketName : undefined;
 		sessionGoal = undefined;
 		ticketContext = selected;
-		ticketName = selected.title ?? previousTicketName ?? (!rename ? pi.getSessionName() : undefined);
+		ticketName = selected.title ?? previousTicketName ?? (naming === "always" ? undefined : pi.getSessionName());
 		currentAttention = attention ?? parkedAttention(state.orchestration);
 		publishContext(currentAttention);
 		let nameApplied = false;
 		if (ticketName) {
-			if (pi.getSessionName() !== ticketName) pi.setSessionName(ticketName);
+			if (naming !== "never" && pi.getSessionName() !== ticketName) pi.setSessionName(ticketName);
 			nameApplied = true;
-		} else if (rename) {
+		} else if (naming === "always") {
 			ticketName = ticketId;
 			pi.setSessionName(ticketName);
 			nameApplied = true;
@@ -631,7 +632,7 @@ export default function workflowRuntime(
 		handler: async (_args, ctx) => {
 			if (!ticketContext) return ctx.ui.notify("No linked ticket. Use /name to rename this session.", "info");
 			const ticketId = ticketContext.id;
-			const ok = await selectTicket(ctx, ticketId, true, currentAttention);
+			const ok = await selectTicket(ctx, ticketId, "always", currentAttention);
 			ctx.ui.notify(ok ? `Session renamed to “${pi.getSessionName()}” from ${ticketId}.` : "Could not refresh the session name.", ok ? "info" : "warning");
 		},
 	});
@@ -1235,6 +1236,43 @@ export default function workflowRuntime(
 		ctx.ui.notify(`Session is linked to ${ticketContext.id} and keeps its ticket title. Run /wf-ticket clear before renaming.`, "warning");
 	});
 
+	/**
+	 * Puts a branch's own workflow and ticket in place, for a restored session and for a move to another branch.
+	 * It publishes once, after the plan file is read, and only what differs from the branch's latest entry.
+	 */
+	const restoreBranch = async (ctx: ExtensionContext, branch: ReturnType<ExtensionContext["sessionManager"]["getBranch"]>, restored: { state: WorkflowState; ticketId?: string; normalizeDefinition: boolean; effects: RuntimeEffect[]; moved?: true }) => {
+		const { effects, moved } = restored;
+		state = setState(pi, ctx, restored.state.orchestration ? orchestratorState(restored.state) : restored.state, false);
+		const run = ++restoreRun;
+		const restoredTicketId = state.ticketId;
+		const leaf = branch.at(-1);
+		// A clear, a ticket switch, a move off this branch or the session's end during the read owns the workflow now.
+		const abandoned = () => run !== restoreRun || state.ticketId !== restoredTicketId
+			|| (leaf !== undefined && !ctx.sessionManager.getBranch().includes(leaf));
+		currentAttention ??= parkedAttention(state.orchestration);
+		const ticketId = state.orchestration ? undefined : state.ticketId ?? restored.ticketId;
+		if (ticketId) {
+			const readGeneration = generation + 1;
+			await selectTicket(ctx, ticketId, moved ? "never" : "title", currentAttention, false);
+			// Other input may have canceled that read; a canceled read is not a missing plan. refreshPlan cancels nothing newer.
+			if (readGeneration !== generation && restoredTicketId) while (!abandoned() && !(await refreshPlan(ctx, false)));
+		} else if (moved || state.orchestration || currentAttention) publishContext(currentAttention);
+		if (abandoned()) return;
+		// A Focus run started during the read is not the one the boundary stopped.
+		if (!state.execution) applyEffects(pi, ctx, () => state, effects, continuationQueue);
+		// Hub reads the latest entry: a stopped Focus, an old definition, a stale lens or question must not stay on the card.
+		// It is read after the plan, since another path may have published meanwhile.
+		const latestEntry = findLatestEntry(ctx.sessionManager.getBranch());
+		const published = withWorkflowDefinition(state);
+		// Only an active workflow is rewritten for an old step definition.
+		const compared = latestEntry && (restored.normalizeDefinition ? latestEntry : { ...latestEntry, steps: published.steps });
+		if (compared && canonicalEntry(published) !== canonicalEntry(compared)) publishWorkflow(state);
+	};
+
+	// Like request-backed question attention, an open question cannot survive the process boundary or a move.
+	const closeStaleQuestion = (latest: RestoredState): RestoredState => latest.state.stepFacts?.questions?.waiting === undefined
+		? latest : { ...latest, state: closePlanQuestion(latest.state, latest.state.stepFacts.questions.answered) };
+
 	pi.on("session_start", async (event, ctx) => {
 		const compactForkStartup = (rawForkCompactAttempt === "1" || forkCompactAttempt !== undefined) && !forkCompactHandled;
 		if (compactForkStartup) forkCompactHandled = true;
@@ -1258,11 +1296,7 @@ export default function workflowRuntime(
 			ticketContext = restoredContext?.ticket;
 			publishContext(currentAttention);
 		}
-		// Like request-backed question attention, an open question cannot survive the process boundary.
-		const staleWaiting = latest.state.stepFacts?.questions?.waiting !== undefined;
-		const restored = staleWaiting
-			? { ...latest, state: closePlanQuestion(latest.state, latest.state.stepFacts!.questions!.answered) }
-			: latest;
+		const restored = closeStaleQuestion(latest);
 		const boundaryReason = compactForkStartup ? "fork" : event.reason;
 		const result = transition(restored.state, { type: "session-boundary", reason: boundaryReason });
 		const normalizeDefinition = shouldNormalizeWorkflowDefinition(
@@ -1285,32 +1319,35 @@ export default function workflowRuntime(
 			applyPlanWidget(ctx, state.plan);
 			return;
 		}
-		// A restored session publishes once, after the plan file is read, and only what differs from the latest entry.
-		state = setState(pi, ctx, result.state.orchestration ? orchestratorState(result.state) : result.state, false);
-		const run = ++restoreRun;
-		const restoredTicketId = state.ticketId;
-		const leaf = branch.at(-1);
-		// A clear, a ticket switch, a move off this branch or the session's end during the read owns the workflow now.
-		const abandoned = () => run !== restoreRun || state.ticketId !== restoredTicketId
-			|| (leaf !== undefined && !ctx.sessionManager.getBranch().includes(leaf));
-		currentAttention ??= parkedAttention(state.orchestration);
-		const ticketId = state.orchestration ? undefined : state.ticketId ?? restoredContext?.ticket?.id;
-		if (ticketId) {
-			const readGeneration = generation + 1;
-			await selectTicket(ctx, ticketId, false, currentAttention, false);
-			// Other input may have canceled that read; a canceled read is not a missing plan. refreshPlan cancels nothing newer.
-			if (readGeneration !== generation && restoredTicketId) while (!abandoned() && !(await refreshPlan(ctx, false)));
-		} else if (state.orchestration || currentAttention) publishContext(currentAttention);
-		if (abandoned()) return;
-		// A Focus run started during the read is not the one the boundary stopped.
-		if (!state.execution) applyEffects(pi, ctx, () => state, result.effects, continuationQueue);
-		// Hub reads the latest entry: a stopped Focus, an old definition, a stale lens or question must not stay on the card.
-		// It is read after the plan, since another path may have published meanwhile.
-		const latestEntry = findLatestEntry(ctx.sessionManager.getBranch());
-		const published = withWorkflowDefinition(state);
-		// Only an active workflow is rewritten for an old step definition.
-		const compared = latestEntry && (normalizeDefinition ? latestEntry : { ...latestEntry, steps: published.steps });
-		if (compared && canonicalEntry(published) !== canonicalEntry(compared)) publishWorkflow(state);
+		await restoreBranch(ctx, branch, { state: result.state, ticketId: restoredContext?.ticket?.id, normalizeDefinition, effects: result.effects });
+	});
+
+	// Pi waits for this before the next turn, so the turn starts with the branch's own step and ticket.
+	pi.on("session_tree", async (_event, ctx) => {
+		const branch = ctx.sessionManager.getBranch();
+		const context = findLatestContext(branch);
+		const latest = closeStaleQuestion(findLatestState(branch));
+		generation += 1;
+		factsRun += 1;
+		pendingCommitCalls.clear();
+		recoveryPending = false;
+		deferredWorkflowInputs = [];
+		lastAdvanceShortcutAt = 0;
+		ticketContext = context?.ticket;
+		ticketName = undefined;
+		sessionGoal = context?.ticket ? undefined : context?.progress;
+		// Its request belonged to a turn the reader has moved on from; a parked ticket's comes back with its run.
+		currentAttention = undefined;
+		// The worktree is not part of the conversation: its revisions only go up, so Hub takes this as the newer fact.
+		if (context?.worktree) worktreeLifecycle = projectWorktreeSnapshot(context.worktree, worktreeLifecycle);
+		else if (worktreeLifecycle && !worktreeLifecycle.cleared) worktreeLifecycle = clearedWorktreeSnapshot(worktreeLifecycle);
+		lastPublishedContext = JSON.stringify({ ...(context ?? contextSnapshot()), updatedAt: 0 });
+		// A Focus run ends silently: the move, not Pi, left it.
+		const { state: moved } = transition(latest.state, { type: "session-boundary", reason: "resume" });
+		await restoreBranch(ctx, branch, {
+			state: moved, ticketId: context?.ticket?.id, effects: [], moved: true,
+			normalizeDefinition: shouldNormalizeWorkflowDefinition({ ...latest.state, steps: latest.steps }, "resume"),
+		});
 	});
 
 	pi.on("session_shutdown", async (_event, ctx) => {

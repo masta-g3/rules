@@ -2424,3 +2424,113 @@ test("a parked ticket raises one blocked request that persists until it leaves p
     assert.equal(reloaded.latest("pi-agent-hub-context").attention, undefined);
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
+
+test("moving to another branch restores its step and ticket, and never renames, resumes Focus or reopens a request", async () => {
+  const cwd = await project();
+  // Pi replaces the active branch, then waits for these handlers.
+  const move = async (runtime, entries) => {
+    runtime.branch.splice(0, runtime.branch.length, ...structuredClone(entries));
+    runtime.operations.length = 0;
+    await runtime.emit("session_tree", { newLeafId: "new", oldLeafId: "old" });
+  };
+  const tool = (runtime, name, params) => runtime.tools.get(name).execute("call", params, undefined, undefined, runtime.ctx);
+  const count = (runtime) => runtime.branch.length;
+  try {
+    const runtime = harness(cwd, [], "My work");
+    await runtime.emit("session_start", { reason: "startup" });
+    const start = structuredClone(runtime.branch);
+    await tool(runtime, "set_session_name", { name: "Cache Repair", goal: "Fix stale cache entries" });
+    await tool(runtime, "set_workflow_step", { stepId: "plan-md" });
+    const planning = structuredClone(runtime.branch);
+    await tool(runtime, "set_workflow_ticket", { ticketId: "meta-001" });
+    await tool(runtime, "set_workflow_step", { stepId: "execute" });
+    const executing = structuredClone(runtime.branch);
+    await tool(runtime, "start_focus", {});
+    const focused = structuredClone(runtime.branch);
+    await tool(runtime, "end_focus", { outcome: "completed", summary: "done" });
+    await tool(runtime, "set_workflow_step", { stepId: "review" });
+    await tool(runtime, "hand_off", { kind: "ready", title: "Ready", text: "Ready for review" });
+    assert.ok(runtime.latest("pi-agent-hub-context").attention?.requestId);
+    const reviewing = structuredClone(runtime.branch);
+    const name = runtime.name;
+
+    // Back before the ticket: its step and goal, no ticket.
+    await move(runtime, planning);
+    assert.match(runtime.renderWorkflow(80), /◉ Plan/);
+    assert.equal(count(runtime), planning.length, "an unchanged branch gains no entry");
+    assert.equal(runtime.planWidget, undefined);
+    assert.equal(await runtime.emit("before_agent_start", { systemPrompt: "base" }), undefined);
+    assert.equal(count(runtime), planning.length, "the next turn publishes nothing stale");
+    // An unlinked session can be renamed; a linked one cannot.
+    await tool(runtime, "set_workflow_activity", { activityId: "writing-plan" });
+    assert.equal(runtime.latest("workflow-runtime").ticketId, undefined);
+    assert.equal(runtime.latest("pi-agent-hub-context").progress.goal, "Fix stale cache entries");
+
+    // Before any workflow: nothing is left of it.
+    await move(runtime, start);
+    assert.equal(runtime.renderWorkflow(80), undefined);
+    assert.equal(count(runtime), start.length);
+
+    // Forward again: the ticket and plan return, under the name the session has.
+    runtime.externalName("Kept name");
+    await move(runtime, executing);
+    assert.match(runtime.renderWorkflow(80), /◉ Execute/);
+    assert.match(runtime.planWidget, /0\/1 tasks/);
+    assert.match((await runtime.emit("before_agent_start", { systemPrompt: "base" })).systemPrompt, /meta-001/);
+    assert.equal(runtime.name, "Kept name");
+    assert.equal(count(runtime), executing.length);
+
+    // A branch left during Focus comes back stopped, and continues nothing.
+    await move(runtime, focused);
+    assert.equal(runtime.latest("workflow-runtime").execution, undefined);
+    await runtime.emit("agent_end", { messages: [{ role: "assistant", stopReason: "stop" }] });
+    await settle();
+    assert.deepEqual(runtime.operations.filter(({ kind }) => ["send-message", "send-user", "name"].includes(kind)), []);
+
+    // The request belonged to a turn the reader has moved on from.
+    await move(runtime, reviewing);
+    assert.match(runtime.renderWorkflow(80), /◉ Review/);
+    assert.equal(runtime.latest("pi-agent-hub-context").ticket.id, "meta-001");
+    assert.equal(runtime.latest("pi-agent-hub-context").attention, undefined);
+    assert.equal(runtime.name, "Kept name");
+    assert.notEqual(name, undefined);
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+test("moving before a bound ticket clears its worktree, and a second move abandons the first one's read", async () => {
+  const cwd = await project();
+  const recordPath = join(cwd, "record.json");
+  const snapshot = { version: 1, recordId: "r", producer: "rules", revision: 1, updatedAt: 1, repositories: [
+    { sourcePath: cwd, worktreePath: cwd, branch: "task", role: "primary", state: "active" },
+  ] };
+  let gate = Promise.resolve();
+  try {
+    const runtime = harness(cwd, [], "Metadata redesign", async () => { await gate; return { recordPath, recordId: "r", ticket: "meta-001", authoredRoot: cwd, snapshot }; });
+    await runtime.emit("session_start", { reason: "startup" });
+    const start = structuredClone(runtime.branch);
+    await runtime.tools.get("set_workflow_ticket").execute("t", { ticketId: "meta-001", worktreeRecord: recordPath }, undefined, undefined, runtime.ctx);
+    await runtime.emit("input", { source: "interactive", text: "/skill:execute meta-001" });
+    const bound = structuredClone(runtime.branch);
+    assert.equal(runtime.latest("pi-agent-hub-context").worktree.recordId, "r");
+
+    let release;
+    gate = new Promise((resolve) => { release = resolve; });
+    runtime.branch.splice(0, runtime.branch.length, ...structuredClone(bound));
+    const first = runtime.emit("session_tree", {});
+    await settle();
+    runtime.branch.splice(0, runtime.branch.length, ...structuredClone(start));
+    await runtime.emit("session_tree", {});
+    const length = runtime.branch.length;
+    release();
+    await first;
+    assert.equal(runtime.branch.length, length, "the abandoned read writes nothing");
+    assert.equal(runtime.renderWorkflow(80), undefined);
+    const context = runtime.latest("pi-agent-hub-context");
+    assert.deepEqual([context.ticket, context.worktree.cleared, context.worktree.recordId], [undefined, true, "r"]);
+
+    runtime.branch.splice(0, runtime.branch.length, ...structuredClone(bound));
+    await runtime.emit("session_tree", {});
+    assert.equal(runtime.latest("pi-agent-hub-context").worktree.cleared, undefined);
+    assert.ok(runtime.latest("pi-agent-hub-context").worktree.revision > context.worktree.revision, "newer than the clear Hub already saw");
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
