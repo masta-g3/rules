@@ -2,7 +2,7 @@
 
 Reference for `extensions/workflow-runtime/`: the state it keeps, the tools it gives the agent, and the entries it publishes for dashboards such as pi-agent-hub. For commands and shortcuts, see [Workflow in Pi](../README.md#workflow-in-pi).
 
-The runtime works without Hub. It publishes two custom Pi entries: `workflow-runtime` (step, mode, lens) and `pi-agent-hub-context` (ticket, goal, attention, worktree). Missing or malformed metadata affects display only.
+The runtime works without Hub. It publishes two custom Pi entries: `workflow-runtime` (step, mode, lens) and `pi-agent-hub-context` (ticket, goal, attention, worktree, remaining work). Missing or malformed metadata affects display only.
 
 ## Workflow position
 
@@ -135,6 +135,12 @@ No model call infers attention. It comes from these sources:
 - **Question.** A valid `ask_user_question` start publishes `question` attention with a deterministic request ID, a bounded first-question summary plus `+N more`, and a `title` of at most 80 characters made of the question's `header` and its asking sentence. Matching tool completion clears only that request. Reload or resume clears it, because the original questionnaire cannot survive the process.
 - **Handoff.** `hand_off` publishes `ready` or `blocked` attention with a request ID from its tool call, a required `title` of at most 60 characters that names the outcome, bounded text, and an optional recommendation, `reply` (at most 150 characters the user can send back as their own words) and evidence artifact. A relative artifact path must exist and is published as an absolute path; `http(s)` URLs pass through. A handoff ends active Focus, clears before the next run and survives resume.
 - **Parked ticket.** A parked ticket with a `note` publishes a `blocked` request, `<id> parked · <note>` (`+N more` with several). Its request ID belongs to that parked episode, so parking the ticket again issues a new ID and a dismissed earlier request cannot hide it. It persists across `before_agent_start` and reload, yields to a newer question or handoff until that clears, and ends when no ticket is parked with a note.
+
+## What is left
+
+After a commit, `set_remaining` records what still has to happen: `merge`, `cleanup` or `check` (a cleanup that failed or is uncertain), each with an optional detail of up to 80 characters. Each call replaces the list of up to 16 items; an empty list clears it. It is published as `remaining: [{ label, detail? }]` with the labels `Merge`, `Clean up` and `Check`.
+
+The list belongs to the session. It survives `clear_workflow`, a ticket change, resume and a move to another branch, and each turn's prompt repeats it so the agent can update it. A new conversation and every fork start without it: that work stays with the original session. It is a fact, not attention, and authorizes nothing. Nothing checks GitHub, so a merge done elsewhere stays listed until the agent is told.
 
 ## Forks
 

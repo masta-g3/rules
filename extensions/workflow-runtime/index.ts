@@ -48,7 +48,10 @@ import {
 	MAX_HAND_OFF_TITLE,
 	MAX_GOAL,
 	MAX_RECOMMENDATION,
+	MAX_REMAINING,
+	MAX_REMAINING_DETAIL,
 	MAX_REPLY,
+	REMAINING_LABELS,
 	contextSnapshot,
 	effectiveProjectCwd,
 	handOffAttention,
@@ -58,6 +61,8 @@ import {
 	readTicketContext,
 	stableRequestId,
 	type PiAgentHubContextV1,
+	type RemainingItem,
+	type RemainingKind,
 	type SessionAttention,
 	type TicketContext,
 } from "./session-context.ts";
@@ -393,6 +398,8 @@ export default function workflowRuntime(
 	let ticketContext: TicketContext | undefined;
 	let ticketName: string | undefined;
 	let worktreeLifecycle: WorktreeLifecycleSnapshot | undefined;
+	// It belongs to the session: a cleared workflow, another ticket or a move to another branch keeps it.
+	let remaining: RemainingItem[] | undefined;
 	let lastPublishedContext = "";
 	let recoveryPending = false;
 	let lastAdvanceShortcutAt = 0;
@@ -468,7 +475,7 @@ export default function workflowRuntime(
 	};
 
 	const publishContext = (attention?: SessionAttention) => {
-		const snapshot = contextSnapshot(ticketContext, attention, Date.now(), worktreeLifecycle, sessionGoal);
+		const snapshot = contextSnapshot(ticketContext, attention, Date.now(), worktreeLifecycle, sessionGoal, remaining);
 		const comparable = JSON.stringify({ ...snapshot, updatedAt: 0 });
 		if (comparable === lastPublishedContext) return;
 		lastPublishedContext = comparable;
@@ -773,6 +780,33 @@ export default function workflowRuntime(
 				content: [{ type: "text", text: "Workflow completed; the terminal indicator is retained." }],
 				details: { ticketId },
 			};
+		},
+	});
+
+	pi.registerTool({
+		name: "set_remaining",
+		label: "Set Remaining",
+		description: "Record what is still left after the committed work, such as a merge or worktree cleanup, for the session's dashboard row. Replaces the whole list; an empty list clears it.",
+		promptSnippet: "Record the merge or cleanup still left after a commit",
+		promptGuidelines: [
+			"Use set_remaining when committed work still needs a merge or a cleanup, before complete_workflow, and again each time that changes. Send every item still left, one per repository.",
+			"Use merge while a branch or pull request waits to be merged, cleanup once it is merged and a worktree or branch remains, and check when a cleanup failed or its result is uncertain. Remove an item only when it is verified done or the user drops it.",
+			"set_remaining only records. It does not authorize a push, merge or cleanup.",
+		],
+		parameters: Type.Object({
+			items: Type.Array(Type.Object({
+				kind: StringEnum(Object.keys(REMAINING_LABELS) as RemainingKind[]),
+				detail: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_REMAINING_DETAIL, description: "What it is about, such as 'PR #42' or a repository name" })),
+			}), { maxItems: MAX_REMAINING }),
+		}),
+		async execute(_toolCallId, params) {
+			const items = params.items.map(({ kind, detail }) => {
+				const text = normalizeText(detail, MAX_REMAINING_DETAIL);
+				return { label: REMAINING_LABELS[kind], ...(text ? { detail: text } : {}) };
+			});
+			remaining = items.length ? items : undefined;
+			publishContext(currentAttention);
+			return { content: [{ type: "text", text: items.length ? `Recorded as left: ${items.map((item) => item.label).join(", ")}.` : "Nothing is left." }], details: { items } };
 		},
 	});
 
@@ -1199,20 +1233,22 @@ export default function workflowRuntime(
 		const parked = parkedAttention(state.orchestration);
 		if (currentAttention !== parked && JSON.stringify(currentAttention) !== JSON.stringify(parked)) currentAttention = parked;
 		publishContext(currentAttention);
+		const left = remaining ? `\n\nLeft to do in this session: ${remaining.map(({ label, detail }) => detail ? `${label} (${detail})` : label).join("; ")}. When one is finished or changes, call set_remaining with every item still left.` : "";
 		if (state.execution) {
 			const recovery = recoverFocus(recoveryPending, { type: "before-agent-start" });
 			recoveryPending = recovery.pending;
 			if (recovery.delivery === "before-agent-start") {
-				return { message: focusMessage(state, "recovery", false) };
+				return { message: focusMessage(state, "recovery", false), ...(left ? { systemPrompt: `${event.systemPrompt}${left}` } : {}) };
 			}
-			return;
+			return left ? { systemPrompt: `${event.systemPrompt}${left}` } : undefined;
 		}
 
 		recoveryPending = false;
-		if (state.ticketId) return { systemPrompt: `${event.systemPrompt}\n\nActive workflow ticket: ${state.ticketId}` };
+		if (state.ticketId) return { systemPrompt: `${event.systemPrompt}\n\nActive workflow ticket: ${state.ticketId}${left}` };
 		if (!state.orchestration && !pi.getSessionName() && !process.env.PI_TMUX_SUBAGENTS_JOB_ID) {
-			return { systemPrompt: `${event.systemPrompt}\n\nThis session is unnamed. Once the subject is clear, call set_session_name even for a question. For a ticket or orchestration, use its own tool instead.` };
+			return { systemPrompt: `${event.systemPrompt}\n\nThis session is unnamed. Once the subject is clear, call set_session_name even for a question. For a ticket or orchestration, use its own tool instead.${left}` };
 		}
+		if (left) return { systemPrompt: `${event.systemPrompt}${left}` };
 	});
 
 	pi.on("session_compact", async (event, ctx) => {
@@ -1289,10 +1325,13 @@ export default function workflowRuntime(
 		worktreeLifecycle = compactForkStartup || event.reason === "fork" ? branchContext?.worktree : restoredContext?.worktree;
 		const latest: RestoredState = event.reason === "new" ? { state: {} } : findLatestState(branch);
 		sessionGoal = restoredContext?.ticket ? undefined : restoredContext?.progress;
+		// `pi --fork` starts as an ordinary startup over copied entries, older than the new file: that work stays with the original.
+		const inherited = restoredContext?.remaining && restoredContext.updatedAt < Date.parse(ctx.sessionManager.getHeader?.()?.timestamp ?? "");
+		remaining = inherited ? undefined : restoredContext?.remaining;
 		lastPublishedContext = branchContext ? JSON.stringify({ ...branchContext, updatedAt: 0 }) : "";
 		const restoredRequestQuestion = restoredContext?.attention?.kind === "question" && restoredContext.attention.requestId !== undefined;
 		currentAttention = restoredRequestQuestion ? undefined : restoredContext?.attention;
-		if (restoredRequestQuestion && !latest.state.orchestration) {
+		if (inherited || restoredRequestQuestion && !latest.state.orchestration) {
 			ticketContext = restoredContext?.ticket;
 			publishContext(currentAttention);
 		}

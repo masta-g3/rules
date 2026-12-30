@@ -16,6 +16,7 @@ When the tools are available:
 - The initial activity is `archiving-plan`; do not duplicate that signal.
 - Call `set_workflow_activity` with `committing-changes` before staging and committing.
 - When instructed to push, call `set_workflow_activity` with `pushing-changes` before `git push`.
+- If the commit still needs a merge or cleanup, record each item with `set_remaining`, with or without a worktree. Work committed straight to its final branch leaves nothing.
 - After meeting the completion requirements below, call `complete_workflow` once as the final action before the output. If a commit fails or closeout is blocked, leave Commit active.
 
 #### Worktree tooling

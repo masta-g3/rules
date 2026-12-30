@@ -2425,6 +2425,73 @@ test("a parked ticket raises one blocked request that persists until it leaves p
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
+test("what is left to do outlives the workflow, the ticket, a reload and a branch move, until the agent changes it", async () => {
+  const cwd = await project();
+  const call = (runtime, name, params = {}) => runtime.tools.get(name).execute("call", params, undefined, undefined, runtime.ctx);
+  const left = (runtime) => runtime.latest("pi-agent-hub-context")?.remaining;
+  const move = async (runtime, entries) => {
+    runtime.branch.splice(0, runtime.branch.length, ...structuredClone(entries));
+    await runtime.emit("session_tree", { newLeafId: "new", oldLeafId: "old" });
+  };
+  const merge = [{ label: "Merge", detail: "PR #42" }];
+  try {
+    const runtime = harness(cwd, [], "Metadata redesign");
+    await runtime.emit("session_start", { reason: "startup" });
+    await runtime.emit("input", { source: "interactive", text: "/skill:commit meta-001" });
+    const before = structuredClone(runtime.branch);
+    await call(runtime, "set_remaining", { items: [{ kind: "merge", detail: " PR   #42 " }] });
+    const pending = structuredClone(runtime.branch);
+    assert.deepEqual(left(runtime), merge);
+    assert.equal(runtime.latest("pi-agent-hub-context").attention, undefined, "a fact, not a request");
+    await call(runtime, "complete_workflow");
+    assert.match((await runtime.emit("before_agent_start", { systemPrompt: "Base" })).systemPrompt, /ticket: meta-001\n\nLeft to do in this session: Merge \(PR #42\)/);
+    await call(runtime, "clear_workflow");
+    assert.deepEqual(left(runtime), merge);
+    assert.match((await runtime.emit("before_agent_start", { systemPrompt: "Base" })).systemPrompt, /^Base\n\nLeft to do/);
+    await call(runtime, "set_workflow_ticket", { ticketId: "other-001" });
+    assert.deepEqual(left(runtime), merge);
+
+    const resumed = harness(cwd, runtime.branch, runtime.name);
+    await resumed.emit("session_start", { reason: "resume" });
+    await resumed.emit("before_agent_start", { systemPrompt: "Base" });
+    assert.deepEqual(left(resumed), merge);
+
+    // An older branch neither loses open work nor brings finished work back, also after a restart there.
+    await move(resumed, before);
+    assert.deepEqual(left(resumed), merge);
+    await call(resumed, "set_remaining", { items: [{ kind: "cleanup" }, { kind: "check", detail: "rules" }] });
+    assert.deepEqual(left(resumed), [{ label: "Clean up" }, { label: "Check", detail: "rules" }]);
+    await call(resumed, "set_remaining", { items: [] });
+    assert.equal(left(resumed), undefined);
+    await move(resumed, pending);
+    assert.equal(left(resumed), undefined);
+    const again = harness(cwd, resumed.branch, resumed.name);
+    await again.emit("session_start", { reason: "resume" });
+    await again.emit("before_agent_start", { systemPrompt: "Base" });
+    assert.equal(left(again), undefined);
+
+    const fork = harness(cwd, pending, "Metadata redesign");
+    await fork.emit("session_start", { reason: "fork" });
+    assert.equal(left(fork), undefined, "the original session still owns the work");
+
+    // Hub's ordinary fork copies the entries into a newer file and starts Pi on it; resuming that fork later is the same.
+    const copy = harness(cwd, pending, "Metadata redesign");
+    copy.ctx.sessionManager.getHeader = () => ({ timestamp: new Date(Date.now() + 1000).toISOString() });
+    await copy.emit("session_start", { reason: "startup" });
+    assert.equal(left(copy), undefined);
+    assert.equal(copy.latest("pi-agent-hub-context").ticket.id, "meta-001", "the ticket stays, as before");
+    const original = harness(cwd, pending, "Metadata redesign");
+    original.ctx.sessionManager.getHeader = () => ({ timestamp: new Date(Date.now() - 60_000).toISOString() });
+    await original.emit("session_start", { reason: "startup" });
+    assert.deepEqual(left(original), merge);
+
+    // A Focus turn sees the list too.
+    await call(original, "set_workflow_step", { stepId: "execute" });
+    await call(original, "start_focus");
+    assert.match((await original.emit("before_agent_start", { systemPrompt: "Base" })).systemPrompt, /Left to do in this session: Merge/);
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
 test("moving to another branch restores its step and ticket, and never renames, resumes Focus or reopens a request", async () => {
   const cwd = await project();
   // Pi replaces the active branch, then waits for these handlers.

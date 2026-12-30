@@ -20,6 +20,12 @@ export const MAX_RECOMMENDATION = 150;
 export const MAX_REPLY = 150;
 export const MAX_ARTIFACT = 1_024;
 export const MAX_GOAL = 80;
+export const MAX_REMAINING = 16;
+export const MAX_REMAINING_DETAIL = 80;
+/** What can be left after a commit, with the label a dashboard shows. */
+export const REMAINING_LABELS = { merge: "Merge", cleanup: "Clean up", check: "Check" } as const;
+export type RemainingKind = keyof typeof REMAINING_LABELS;
+export type RemainingItem = { label: string; detail?: string };
 const MAX_PROJECT_CWD = 4_096;
 
 export function isProjectCwd(value: unknown): value is string {
@@ -49,6 +55,7 @@ export type PiAgentHubContextV1 = {
 	attention?: SessionAttention;
 	worktree?: WorktreeLifecycleSnapshot;
 	progress?: SessionGoal;
+	remaining?: RemainingItem[];
 };
 
 export function normalizeText(value: unknown, max: number): string | undefined {
@@ -200,6 +207,13 @@ function parseProgress(value: unknown): SessionGoal | undefined {
 	return goal && [...goal].length <= MAX_GOAL ? { goal, updatedAt: raw.updatedAt } : undefined;
 }
 
+function parseRemaining(value: unknown): RemainingItem[] | undefined {
+	if (!Array.isArray(value) || !value.length || value.length > MAX_REMAINING) return undefined;
+	const labels: readonly unknown[] = Object.values(REMAINING_LABELS);
+	return value.every((item) => item && labels.includes(item.label) && (item.detail === undefined || normalizeText(item.detail, MAX_REMAINING_DETAIL) === item.detail))
+		? value.map((item) => ({ label: item.label, ...(item.detail ? { detail: item.detail } : {}) })) : undefined;
+}
+
 export function parseContextSnapshot(value: unknown): PiAgentHubContextV1 | undefined {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
 	const item = value as Record<string, unknown>;
@@ -244,10 +258,11 @@ export function parseContextSnapshot(value: unknown): PiAgentHubContextV1 | unde
 	}
 	const worktree = parseWorktreeLifecycleSnapshot(item.worktree);
 	const progress = parseProgress(item.progress);
-	return { version: 1, updatedAt: item.updatedAt, ...(ticket ? { ticket } : {}), ...(attention ? { attention } : {}), ...(worktree ? { worktree } : {}), ...(progress ? { progress } : {}) };
+	const remaining = parseRemaining(item.remaining);
+	return { version: 1, updatedAt: item.updatedAt, ...(ticket ? { ticket } : {}), ...(attention ? { attention } : {}), ...(worktree ? { worktree } : {}), ...(progress ? { progress } : {}), ...(remaining ? { remaining } : {}) };
 }
 
-export function contextSnapshot(ticket?: TicketContext, attention?: SessionAttention, updatedAt = Date.now(), worktree?: WorktreeLifecycleSnapshot, progress?: SessionGoal): PiAgentHubContextV1 {
+export function contextSnapshot(ticket?: TicketContext, attention?: SessionAttention, updatedAt = Date.now(), worktree?: WorktreeLifecycleSnapshot, progress?: SessionGoal, remaining?: RemainingItem[]): PiAgentHubContextV1 {
 	return {
 		version: 1,
 		updatedAt,
@@ -255,5 +270,6 @@ export function contextSnapshot(ticket?: TicketContext, attention?: SessionAtten
 		...(attention ? { attention } : {}),
 		...(worktree ? { worktree } : {}),
 		...(progress ? { progress } : {}),
+		...(remaining?.length ? { remaining } : {}),
 	};
 }

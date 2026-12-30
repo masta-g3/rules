@@ -71,7 +71,7 @@ Tickets run in `depends_on` order: a chain runs one at a time, and independent t
 4. For each child in a notice, check its gate, then send its next phase.
 5. After its commit, merge the ticket branch into the integration branch and push. Open the draft PR after the first merge. Then launch or resume tickets that just became ready.
 6. When all tickets are merged, run `code-critic` on the integration diff against the PR target. Send the clear, high-impact findings to one child that fixes them in the integration worktree.
-7. Mark the PR ready. After verifying each ticket merge, use `$SKILLS_ROOT/_lib/worktrees.sh remove` for Rules-owned ticket worktrees following `$SKILLS_ROOT/_lib/worktrees.md`, with the integration worktree as the surviving authored root; use Hub closeout for Hub-owned mappings. Keep the integration worktree until the user merges the PR, then remove it with `--outcome merged` and no `--plan-file`.
+7. Mark the PR ready and record its merge with `set_remaining`. After verifying each ticket merge, use `$SKILLS_ROOT/_lib/worktrees.sh remove` for Rules-owned ticket worktrees following `$SKILLS_ROOT/_lib/worktrees.md`, with the integration worktree as the surviving authored root; use Hub closeout for Hub-owned mappings. Keep the integration worktree until the user merges the PR, then remove it with `--outcome merged` and no `--plan-file`.
 
 Never run two writable children in one checkout. Do not merge into the PR target.
 
