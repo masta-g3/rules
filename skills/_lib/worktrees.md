@@ -13,7 +13,7 @@ Read this reference only when creating, registering, validating, or closing an a
 <!-- pi-only -->
 ### Pi only: skip in other tools
 
-Hub supplies its own worktree mappings. The helper's `--hub-owned` option explicitly refuses creation or registration.
+Hub supplies its own worktree mappings; reuse them as described above. The helper's `--hub-owned` option explicitly refuses creation or registration.
 <!-- /pi-only -->
 
 ## Create or register

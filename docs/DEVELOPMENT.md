@@ -27,11 +27,11 @@ Put text that applies only to Pi or pi-agent-hub between these markers, each on 
 <!-- /pi-only -->
 ```
 
-- **`prompts/AGENTS.md`:** sync removes the blocks for Claude, Cursor and Codex. Pi gets the whole file.
+- **`prompts/AGENTS.md`:** sync removes the blocks for Claude, Cursor and Codex, so they need no heading. Pi gets the whole file.
 - **Skills:** all tools read the same installed files, so the blocks stay. Keep one block per file, with the heading, so other tools know to skip it.
 - **Agents:** `pi-only: true` in the frontmatter keeps an agent out of the other tools.
 
-Keep instructions that apply everywhere outside the blocks, such as asking the user or running a critic subagent, and do not name a Pi tool there. The tests fail if a Pi tool name appears outside a block. Sync stops if a marker is malformed or has no partner.
+Keep instructions that apply everywhere outside the blocks, such as asking the user or running a critic subagent, and do not name a Pi tool there. The tests fail if the name of a workflow-runtime tool, `tmux_subagent`, `ask_user_question` or `intercom` appears outside a block. Sync stops if a marker is malformed or has no partner.
 
 ## Prompts
 

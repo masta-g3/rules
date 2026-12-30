@@ -31,7 +31,7 @@ The instructions in `prompts/AGENTS.md` are the author's own, including how agen
 
 In Pi, the three critic agents use an OpenAI Codex model, and the designer, second opinion and ticket runner use a Claude Code model. If you do not have both in Pi, change the `model` lines in `agents/*.md` before you run setup, or remove them to use Pi's default model. Claude, Cursor and Codex use their own models.
 
-You need Bash 4.3 or later (macOS comes with 3.2), `rsync`, `jq` and [uv](https://docs.astral.sh/uv/).
+You need Bash 4.3 or later (macOS comes with 3.2), `rsync`, `jq` and [uv](https://docs.astral.sh/uv/). In Pi, the critic agents and `workflow-orchestrator` also need `tmux`; see the [subagent requirements](https://github.com/masta-g3/pi-tmux-subagents#requirements).
 
 ```bash
 git clone https://github.com/masta-g3/rules.git
@@ -61,7 +61,7 @@ To run several steps without stopping, say so: "plan and execute this".
 2. Add a ticket with `ticket-init`, or split a large feature into tickets with `epic-init`.
 3. Run `next-feature`. It suggests a ticket that is ready. Then plan it with `plan-md`.
 
-Tickets live in `agent-work/features.yaml`, active plans in `agent-work/plans/` and finished plans in `agent-work/history/`.
+Tickets live in `agent-work/features.yaml`, active plans in `agent-work/plans/` and finished plans in `agent-work/history/`. A plan is named after its ticket, such as `auth-001.md`, or after the change if there is no ticket, such as `DARK_MODE.md`. HTML explainers go in `agent-work/decks/`, and evidence for a ticket in `agent-work/tickets/`.
 
 ## Skills
 
@@ -88,7 +88,7 @@ Tickets live in `agent-work/features.yaml`, active plans in `agent-work/plans/` 
 | `test-coverage` | Finds test gaps and proposes tests |
 | `docs-health` | Checks docs for errors and clutter |
 | **Pi only** | |
-| `workflow-orchestrator` | Runs one ticket or a whole epic through subagents |
+| `workflow-orchestrator` | Runs one ticket or a whole epic through subagents, and checks each step. Several tickets run in separate worktrees, with an integration branch that it pushes and one draft pull request |
 
 There is also a short prompt, `/answer-style` (`$answer-style` in Codex), which asks for a plain, concise answer.
 

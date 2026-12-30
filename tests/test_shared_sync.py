@@ -153,6 +153,20 @@ class SharedSyncTest(unittest.TestCase):
         self.assertEqual(settings["skills"], ["/personal/skills"])
         self.assertEqual(settings["theme"], "keep")
 
+    def test_python_cache_is_neither_installed_nor_a_conflict(self):
+        source = self.repo / "skills/_lib/__pycache__"
+        shutil.rmtree(source, ignore_errors=True)
+        self.sync()
+        installed = self.shared / "_lib/__pycache__"
+        for cache in (source, installed):
+            cache.mkdir()
+            (cache / "helper.pyc").write_text(str(cache))
+        (source / "other.pyc").write_text("source only")
+        self.sync()
+        self.assertEqual((installed / "helper.pyc").read_text(), str(installed))
+        self.assertFalse((installed / "other.pyc").exists())
+        self.assertNotIn("__pycache__", (self.shared / ".rules-manifest-skills").read_text())
+
     def test_conflicting_personal_files_stop_before_install(self):
         for location in (".claude/skills/execute/personal.md", ".agents/skills/execute/SKILL.md"):
             with self.subTest(location=location):

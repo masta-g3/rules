@@ -80,7 +80,7 @@ sync_dir() {
   [[ -d "$src" ]] || return 0
 
   local rsync_out
-  rsync_out=$(rsync -a --itemize-changes "$src" "$dst")
+  rsync_out=$(rsync -a --exclude=__pycache__ --itemize-changes "$src" "$dst")
 
   while IFS= read -r line; do
     [[ -z "$line" ]] && continue
@@ -114,7 +114,7 @@ prune_and_record() {
   if [[ -d "$src" ]]; then
     while IFS= read -r f; do
       current+=("${f#./}")
-    done < <(cd "$src" && find . \( -type f -o -type l \) | LC_ALL=C sort)
+    done < <(cd "$src" && find . -name __pycache__ -prune -o \( -type f -o -type l \) -print | LC_ALL=C sort)
   fi
 
   for base in "${seed[@]}"; do

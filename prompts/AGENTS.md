@@ -71,7 +71,7 @@ Keep workflow artifacts and scratch work in `agent-work/`. Keep durable architec
 Agent-owned worktrees use the exact external record created by `$SKILLS_ROOT/_lib/worktrees.sh`, under `AGENT_WORKTREES_DIR` by default. Read ticket/plan state from its authored root. Never infer, scan, migrate, force-remove, or duplicate a worktree that another tool owns. Workflow completion, merge outcome, and verified worktree cleanup are independent states.
 
 <!-- pi-only -->
-Bind workflow metadata to the exact worktree record. Hub-owned worktrees belong to Hub.
+Bind workflow metadata to that exact record. Treat Hub-owned worktrees as owned by another tool.
 <!-- /pi-only -->
 
 ### Ticket artifact discipline

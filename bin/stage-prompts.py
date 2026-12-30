@@ -76,6 +76,8 @@ def check_manifest_parents(target, entries):
 def preflight(source, target, owned):
     check_manifest_parents(target, owned)
     for relative in files(source):
+        if "__pycache__" in relative.parts:
+            continue
         output = target / relative
         # Never let rsync or cleanup traverse an unrelated directory link.
         for parent in output.parents:
