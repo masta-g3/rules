@@ -16,9 +16,26 @@ Sync also ensures `npm:pi-tmux-subagents` is configured in Pi. It removes the re
 
 If `~/.claude/settings.json` exists, sync also refreshes the Claude statusline command.
 
+## Pi-only text
+
+Put text that applies only to Pi or pi-agent-hub between these markers, each on its own line:
+
+```markdown
+<!-- pi-only -->
+### Pi only: skip in other tools
+...
+<!-- /pi-only -->
+```
+
+- **`prompts/AGENTS.md`:** sync removes the blocks for Claude, Cursor and Codex. Pi gets the whole file.
+- **Skills:** all tools read the same installed files, so the blocks stay. Keep one block per file, with the heading, so other tools know to skip it.
+- **Agents:** `pi-only: true` in the frontmatter keeps an agent out of the other tools.
+
+Keep instructions that apply everywhere outside the blocks, such as asking the user or running a critic subagent, and do not name a Pi tool there. The tests fail if a Pi tool name appears outside a block. Sync stops if a marker is malformed or has no partner.
+
 ## Prompts
 
-`prompts/AGENTS.md` is the shared instruction template. Sync installs it as `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, and `~/.pi/agent/AGENTS.md`. Cursor receives `~/.cursor/rules/rules.mdc` with `alwaysApply: true`. Root `AGENTS.md` contains contributor guidance for this repository and is not deployed. The old `~/.cursor/AGENTS.md` is not a supported Cursor instruction entry point; sync leaves that untracked file untouched.
+`prompts/AGENTS.md` is the shared instruction template. Sync installs it, without its [Pi-only text](#pi-only-text) outside Pi, as `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, and `~/.pi/agent/AGENTS.md`. Cursor receives `~/.cursor/rules/rules.mdc` with `alwaysApply: true`. Root `AGENTS.md` contains contributor guidance for this repository and is not deployed. The old `~/.cursor/AGENTS.md` is not a supported Cursor instruction entry point; sync leaves that untracked file untouched.
 
 `prompts/answer-style.md` provides a concise, plain-language answer shortcut. Sync installs it as a Claude command and Pi prompt (`/answer-style`), and generates one Codex skill (`$answer-style`) with explicit-only invocation metadata. Cursor gets a link to that generated skill, so its cross-harness discovery sees the same file, not duplicate copies. In Pi, use `/answer-style`, not `/skill:answer-style`.
 
@@ -30,7 +47,7 @@ Add standalone command prompts as direct `prompts/*.md` files with YAML frontmat
 
 Project-local Pi extensions live in `extensions/` and sync into `~/.pi/agent/extensions/` via `./sync-prompts.sh`. Pi auto-loads synced extensions on startup; use `/reload` in an existing Pi session after syncing.
 
-Specialist sources live in `agents/`. Pi keeps their Markdown, model, and context settings. Sync generates Claude Markdown with native tool names (Pi-only workflow tools such as `set_workflow_step` stay only in the Pi copy), Cursor Markdown with `readonly` for read-only roles, and Codex TOML with `developer_instructions` and a read-only sandbox for those roles. Non-Pi agents inherit their harness model; `second-opinion` does not guarantee a different model. Sync does not modify Codex's main configuration.
+Specialist sources live in `agents/`. Pi keeps their Markdown, model, and context settings. Sync generates Claude Markdown with native tool names, Cursor Markdown with `readonly` for read-only roles, and Codex TOML with `developer_instructions` and a read-only sandbox for those roles. Non-Pi agents inherit their harness model; `second-opinion` does not guarantee a different model. Sync does not modify Codex's main configuration.
 
 Pi-only skills live in `pi/skills/` and install into `~/.pi/agent/skills/`. Keep their names distinct from shared skills. `workflow-orchestrator` stays here until its non-Pi lifecycle behavior is validated. Shared helpers still use `SKILLS_ROOT=~/.agents/skills`.
 

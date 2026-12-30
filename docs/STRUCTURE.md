@@ -5,7 +5,7 @@
 | Change | Location | Boundary |
 |---|---|---|
 | Rules contributor guidance | Root `AGENTS.md` | Repo-local instructions; never deployed. |
-| Shared global instructions | `prompts/AGENTS.md` | Native `AGENTS.md` or `CLAUDE.md` for Pi/Codex/Claude; Cursor gets an always-applied `.mdc` rule. |
+| Shared global instructions | `prompts/AGENTS.md` | Native `AGENTS.md` or `CLAUDE.md` for Pi/Codex/Claude; Cursor gets an always-applied `.mdc` rule. Mark [Pi-only text](DEVELOPMENT.md#pi-only-text), here and in skills. |
 | Explicit command prompts | `prompts/*.md` except `AGENTS.md` | Claude commands and Pi prompts; generated Codex skills with Cursor links. See [prompt format](DEVELOPMENT.md#prompts). |
 | Shared workflow instructions | `skills/*/SKILL.md` | One installation in `~/.agents/skills`, with individual Claude links. Pi-only skills, including orchestration, belong in `pi/skills/` with distinct names. |
 | Deterministic ticket or worktree operations | `skills/_lib/` | Use the helpers rather than duplicating mutation logic in prompts or extensions. See [ticket helpers](../skills/_lib/features-yaml.md) and [worktree helpers](../skills/_lib/worktrees.md). |

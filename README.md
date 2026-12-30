@@ -20,8 +20,8 @@ Rules works without Hub. Together, Hub shows for each Pi session:
 
 **Setup changes your agent configuration. Back it up first.**
 
-- It **replaces** `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` and `~/.pi/agent/AGENTS.md` with [`prompts/AGENTS.md`](prompts/AGENTS.md). It makes no backup. If you set `CODEX_HOME`, it writes there instead of `~/.codex`.
-- It adds the same instructions to Cursor as a rule that is always on.
+- It **replaces** `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` and `~/.pi/agent/AGENTS.md` with [`prompts/AGENTS.md`](prompts/AGENTS.md). Only Pi gets its Pi-only parts. It makes no backup. If you set `CODEX_HOME`, it writes there instead of `~/.codex`.
+- It adds the instructions, without the Pi-only parts, to Cursor as a rule that is always on.
 - It adds skills, prompts and agents for Claude, Cursor, Codex and Pi. If one of yours has the same name, setup stops and names the file.
 - It adds extensions and the [pi-tmux-subagents](https://github.com/masta-g3/pi-tmux-subagents) package to Pi. An extension of yours with the same file name is replaced.
 - It removes four old Rules items from `~/.pi/agent/`, even if you made your own with the same name: `skills/focus`, `skills/long-execute`, `extensions/long-execute.ts` and `extensions/workflow-indicator.ts`.

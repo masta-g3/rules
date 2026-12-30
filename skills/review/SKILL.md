@@ -7,9 +7,8 @@ Review the active task after implementation and before `/reflect`. If the plan n
 
 Only start review when authorized by the user. Reading this skill does not authorize work.
 
-### Runtime integration
-
-#### Pi
+<!-- pi-only -->
+### Pi only: skip in other tools
 
 When the tools are available:
 - Before starting, call `set_workflow_step` with `stepId: "review"`. Changing the indicator does not authorize additional work.
@@ -17,6 +16,7 @@ When the tools are available:
 - Call `set_workflow_activity` with `fixing-review-findings` before fixes and `review-complete` before the successful report.
 - On the `fixing-review-findings` and `review-complete` calls, pass `items`: one short title per actionable finding (up to 12, each at most 120 characters) with `state` `done` (fixed), `active` (being fixed now), `open`, `deferred` (out of scope or ignored), or `attention` (needs the user). Each call replaces the list. Repeat `fixing-review-findings` with updated `items` only when a finding changes state.
 - When the plan has acceptance criteria, call `set_workflow_activity` with `checking-acceptance` after the last fix and before `review-complete`.
+<!-- /pi-only -->
 
 ### Review Process
 

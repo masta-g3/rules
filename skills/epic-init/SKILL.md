@@ -44,4 +44,10 @@ Register each ticket through `ticket-init` in dependency order, adding `depends_
 
 ### Output
 
-Summarize: epic prefix, ticket count, dependencies, and which tickets can start in parallel. Do not begin implementation. Next: `/next-feature` and `/plan-md` per ticket, or `workflow-orchestrator` in Pi to run the epic.
+Summarize: epic prefix, ticket count, dependencies, and which tickets can start in parallel. Do not begin implementation. Next: `/next-feature` and `/plan-md` per ticket.
+
+<!-- pi-only -->
+### Pi only: skip in other tools
+
+Also offer `workflow-orchestrator`, which can run the whole epic.
+<!-- /pi-only -->

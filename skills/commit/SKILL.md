@@ -7,9 +7,8 @@ Assume the work has already been reviewed and reflected. Quick final scan for de
 
 Only start commit when authorized by the user. Reading this skill does not authorize work.
 
-### Runtime integration
-
-#### Pi
+<!-- pi-only -->
+### Pi only: skip in other tools
 
 When the tools are available:
 - Before starting, call `set_workflow_step` with `stepId: "commit"`. Changing the indicator does not authorize additional work.
@@ -18,10 +17,11 @@ When the tools are available:
 - When instructed to push, call `set_workflow_activity` with `pushing-changes` before `git push`.
 - If the commit still needs a merge or cleanup, record each item with `set_remaining`, with or without a worktree. Work committed straight to its final branch leaves nothing.
 - After meeting the completion requirements below, call `complete_workflow` once as the final action before the output. If a commit fails or closeout is blocked, leave Commit active.
+<!-- /pi-only -->
 
-#### Worktree tooling
+### Worktree tooling
 
-For agent-managed worktree closeout, follow [the worktree helper reference](../_lib/worktrees.md). Worktrees supplied by a host such as Hub stay under that host's closeout; do not register or remove them with Rules.
+For agent-managed worktree closeout, follow [the worktree helper reference](../_lib/worktrees.md). Worktrees supplied by a host tool stay under that host's closeout; do not register or remove them with Rules.
 
 ### Archive Planning Document
 

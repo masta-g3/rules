@@ -1,5 +1,6 @@
 ---
 name: ticket-runner
+pi-only: true
 description: Runs one workflow phase per turn for one ticket under a parent orchestrator. Launched by the workflow-orchestrator skill.
 model: claude-code/claude-opus-5-6
 thinking: medium

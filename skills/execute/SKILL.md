@@ -7,17 +7,17 @@ Work directly from the active plan or task we have been discussing.
 
 Only start execution when authorized by the user. Reading this skill does not authorize work.
 
-### Runtime integration
-
-#### Pi
+<!-- pi-only -->
+### Pi only: skip in other tools
 
 When the tools are available:
 - Before starting, call `set_workflow_step` with `stepId: "execute"`. Changing the indicator does not authorize additional work.
 - For a Rules-owned worktree, keep the ticket binding current with `set_workflow_ticket`, passing the exact record path as `worktreeRecord`.
+<!-- /pi-only -->
 
-#### Worktree tooling
+### Worktree tooling
 
-Before using an agent-managed worktree, follow validation in [the worktree helper reference](../_lib/worktrees.md). If a host such as Hub supplies a mapping, verify and use it without creating or registering a Rules record.
+Before using an agent-managed worktree, follow validation in [the worktree helper reference](../_lib/worktrees.md). If a host tool supplies a mapping, verify and use it without creating or registering a Rules record.
 
 ### Baseline Verification
 

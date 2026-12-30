@@ -55,7 +55,7 @@ class SyncPromptsTest(unittest.TestCase):
             self.assertIn("readonly: true", cursor)
             self.assertEqual(pi, (REPO_ROOT / "agents/code-critic.md").read_text())
 
-    def test_pi_only_workflow_tools_stay_in_pi_agents(self) -> None:
+    def test_pi_only_agent_goes_to_pi_alone(self) -> None:
         with tempfile.TemporaryDirectory() as home:
             subprocess.run([str(SYNC_PROMPTS), "--silent"], cwd=REPO_ROOT,
                            env={**os.environ, "HOME": home, "CODEX_HOME": home + "/.codex"}, check=True)
@@ -63,10 +63,8 @@ class SyncPromptsTest(unittest.TestCase):
             workflow_tools = "set_workflow_step, set_workflow_ticket, set_workflow_activity, complete_workflow"
             self.assertIn(f"tools: read, grep, find, ls, bash, edit, write, {workflow_tools}",
                           (root / ".pi/agent/agents/ticket-runner.md").read_text())
-            claude = (root / ".claude/agents/ticket-runner.md").read_text()
-            self.assertIn("tools: Read, Grep, Glob, LS, Bash, Edit, Write\n", claude)
-            self.assertNotIn("set_workflow", claude)
-            self.assertNotIn("readonly", (root / ".cursor/agents/ticket-runner.md").read_text())
+            for path in (".claude/agents/ticket-runner.md", ".cursor/agents/ticket-runner.md", ".codex/agents/ticket-runner.toml"):
+                self.assertFalse((root / path).exists())
 
     def test_shared_specialists_migrate_from_pi_only_manifest(self) -> None:
         with tempfile.TemporaryDirectory() as home:

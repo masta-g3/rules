@@ -211,8 +211,8 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 uv run --script "${repo_root}/bin/stage-prompts.py" "$repo_root" "$stage" "$HOME" "$codex_root"
 
-sync_file "${repo_root}/prompts/AGENTS.md" "${claude_root}/CLAUDE.md" "agents_md"
-sync_file "${repo_root}/prompts/AGENTS.md" "${codex_root}/AGENTS.md" "agents_md"
+sync_file "${stage}/AGENTS.md" "${claude_root}/CLAUDE.md" "agents_md"
+sync_file "${stage}/AGENTS.md" "${codex_root}/AGENTS.md" "agents_md"
 sync_file "${repo_root}/prompts/AGENTS.md" "${pi_root}/AGENTS.md" "agents_md"
 
 # Retire only manifest-owned copies. Personal files and untracked legacy assets stay.

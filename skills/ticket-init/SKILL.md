@@ -29,7 +29,7 @@ Register each ticket under the chosen epic; the helper generates the ID.
 
 Author three distinct display fields. Normalize whitespace before checking limits.
 
-- `title`: 1–3 concrete words, at most 32 Unicode characters. This becomes Pi's native session name.
+- `title`: 1–3 concrete words, at most 32 Unicode characters. Some tools use it as the session name.
 - `subtitle`: 4–6 words stating the concrete outcome. It must clarify the title without the description. Avoid vague activity verbs. Max 64 characters.
 - `description`: one concise outcome sentence, at most 240 characters.
 

@@ -4,11 +4,17 @@ Read this reference only when creating, registering, validating, or closing an a
 
 ## Ownership and records
 
-- Use one owner. Reuse an externally supplied mapping, such as Hub's, without creating or registering a Rules record. The helper does not discover external ownership; the caller must establish it. `--hub-owned` explicitly refuses creation or registration.
+- Use one owner. Reuse an externally supplied mapping without creating or registering a Rules record. The helper does not discover external ownership; the caller must establish it.
 - Rules records live outside the source checkout under `AGENT_WORKTREES_DIR`, defaulting to `~/.local/share/agent-worktrees`. `--root` overrides that directory with an absolute path.
 - Keep the exact returned `recordPath`. Read the plan and ticket from the record's `authoredRoot`. Never infer a record path, scan for an existing mapping, or create duplicate records.
 - If using an approved nested checkout, verify that Git cannot stage it. Do not add blanket ignore rules for external worktrees.
 - Copy only necessary untracked local configuration after inspecting it. Never include its contents in plans or logs.
+
+<!-- pi-only -->
+### Pi only: skip in other tools
+
+Hub supplies its own worktree mappings. The helper's `--hub-owned` option explicitly refuses creation or registration.
+<!-- /pi-only -->
 
 ## Create or register
 

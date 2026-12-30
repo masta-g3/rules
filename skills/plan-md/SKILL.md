@@ -10,9 +10,8 @@ The plan has two parts. The first aligns with the user on what will be built and
 
 Only start planning when authorized by the user. Reading this skill does not authorize work.
 
-### Runtime integration
-
-#### Pi
+<!-- pi-only -->
+### Pi only: skip in other tools
 
 When the tools are available:
 - Before starting, call `set_workflow_step` with `stepId: "plan-md"`. Changing the indicator does not authorize additional work.
@@ -20,10 +19,11 @@ When the tools are available:
 - The initial activity is `inspecting-code`; `ask_user_question` publishes `clarifying-requirements`. Do not duplicate these signals.
 - Call `set_workflow_activity` with `writing-plan` before drafting, `updating-plan` before critic-driven edits, and `plan-ready` before the successful report. When it returns checklist counts, compare them with the plan and correct any missing or clipped tasks.
 - Launch `plan-critic` through `tmux_subagent`; Pi publishes `reviewing-plan` and increments the pass count. Only for a non-tmux launch, publish `reviewing-plan` manually before each pass. Never do both.
+<!-- /pi-only -->
 
-#### Worktree tooling
+### Worktree tooling
 
-For agent-managed creation or registration, read [the worktree helper reference](../_lib/worktrees.md). If a host such as Hub supplies a mapping, verify and use it without creating or registering a Rules record.
+For agent-managed creation or registration, read [the worktree helper reference](../_lib/worktrees.md). If a host tool supplies a mapping, verify and use it without creating or registering a Rules record.
 
 ### Planning
 

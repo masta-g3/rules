@@ -20,6 +20,24 @@ def frontmatter(path):
     return yaml.safe_load(header), body.strip()
 
 
+def portable(path):
+    """Text without its <!-- pi-only --> blocks and the blank line after each."""
+    kept, inside, closed = [], False, False
+    for line in path.read_text().splitlines(keepends=True):
+        marker = line.rstrip("\n")
+        if "<!--" in line and "pi-only" in line:
+            if marker != ("<!-- /pi-only -->" if inside else "<!-- pi-only -->"):
+                raise ValueError(f"Malformed or unpaired pi-only marker in {path}: {marker}")
+            inside, closed = not inside, inside
+        elif not inside:
+            if marker or not closed:
+                kept.append(line)
+            closed = False
+    if inside:
+        raise ValueError(f"Unclosed pi-only marker in {path}")
+    return "".join(kept)
+
+
 def write(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
@@ -90,7 +108,12 @@ def main():
         if skill.is_dir() and not skill.name.startswith("."):
             (stage / "claude_links" / skill.name).symlink_to(shared / skill.name)
 
-    template = (repo / "prompts/AGENTS.md").read_text()
+    # Shared skills keep their blocks; this only rejects broken markers.
+    for path in sorted((repo / "skills").rglob("*.md")):
+        portable(path)
+
+    template = portable(repo / "prompts/AGENTS.md")
+    write(stage / "AGENTS.md", template)
     write(stage / "cursor_rules/rules.mdc", "---\nalwaysApply: true\n---\n\n" + template)
     for prompt in sorted((repo / "prompts").glob("*.md")):
         if prompt.name == "AGENTS.md":
@@ -107,12 +130,12 @@ def main():
         (stage / "cursor_links" / prompt.stem).symlink_to(codex / "skills" / prompt.stem)
 
     tool_names = {"read": "Read", "grep": "Grep", "find": "Glob", "ls": "LS", "bash": "Bash", "edit": "Edit", "write": "Write"}
-    # Pi workflow-runtime tools have no Claude or Cursor equivalent; only the Pi copy keeps them.
-    pi_only_tools = {"set_workflow_step", "set_workflow_ticket", "set_workflow_activity", "complete_workflow"}
     for agent in sorted((repo / "agents").glob("*.md")):
         metadata, body = frontmatter(agent)
+        if metadata.get("pi-only"):
+            continue
         identity = {key: metadata[key] for key in ("name", "description")}
-        tools = [tool.strip() for tool in metadata.get("tools", "").split(",") if tool.strip() and tool.strip() not in pi_only_tools]
+        tools = [tool.strip() for tool in metadata.get("tools", "").split(",") if tool.strip()]
         read_only = bool(tools) and not any(tool in tools for tool in ("edit", "write"))
         claude = dict(identity)
         if tools:

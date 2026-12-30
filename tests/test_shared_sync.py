@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -8,6 +9,7 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
+PI_ONLY = re.compile(r"^<!-- pi-only -->\n.*?^<!-- /pi-only -->(?:\n\n?|\Z)", re.M | re.S)
 
 
 class SharedSyncTest(unittest.TestCase):
@@ -55,10 +57,12 @@ class SharedSyncTest(unittest.TestCase):
             self.assertFalse((self.claude / "workflow-orchestrator").exists())
 
             template = (self.repo / "prompts/AGENTS.md").read_text()
-            for path in (".claude/CLAUDE.md", ".pi/agent/AGENTS.md", ".codex/AGENTS.md"):
-                self.assertEqual((self.home / path).read_text(), template)
+            self.assertEqual((self.home / ".pi/agent/AGENTS.md").read_text(), template)
+            portable = PI_ONLY.sub("", template)
+            for path in (".claude/CLAUDE.md", ".codex/AGENTS.md"):
+                self.assertEqual((self.home / path).read_text(), portable)
             rule = (self.home / ".cursor/rules/rules.mdc").read_text()
-            self.assertEqual(rule, "---\nalwaysApply: true\n---\n\n" + template)
+            self.assertEqual(rule, "---\nalwaysApply: true\n---\n\n" + portable)
             self.assertFalse((self.home / ".cursor/AGENTS.md").exists())
 
             codex_prompt = self.home / ".codex/skills/answer-style"
@@ -80,6 +84,50 @@ class SharedSyncTest(unittest.TestCase):
                     self.assertEqual(agent["sandbox_mode"], "read-only")
                     self.assertIn("readonly: true", (self.home / f".cursor/agents/{name}.md").read_text())
             self.assertFalse((self.home / ".codex/config.toml").exists())
+
+    def test_pi_tools_stay_out_of_other_harnesses(self):
+        self.sync()
+        runtime = (self.repo / "extensions/workflow-runtime/index.ts").read_text()
+        tools = set(re.findall(r'registerTool\(\{\s*name: "(\w+)"', runtime))
+        self.assertIn("set_workflow_step", tools)
+        names = re.compile(r"\b(" + "|".join(sorted(tools | {"tmux_subagent", "ask_user_question", "intercom"})) + r")\b", re.I)
+        delivered = [self.home / ".claude/CLAUDE.md", self.home / ".codex/AGENTS.md", self.home / ".cursor/rules/rules.mdc"]
+        for harness in (".claude", ".codex", ".cursor"):
+            delivered += [path for path in (self.home / harness / "agents").iterdir() if not path.name.startswith(".")]
+        for path in delivered:
+            with self.subTest(path=path):
+                self.assertIsNone(names.search(path.read_text()))
+                self.assertNotIn("pi-only", path.read_text())
+        # Every harness reads the same skills, so there the Pi parts are marked instead of removed.
+        for path in self.shared.rglob("*.md"):
+            with self.subTest(path=path):
+                text = path.read_text()
+                self.assertEqual(text, (self.repo / "skills" / path.relative_to(self.shared)).read_text())
+                blocks = PI_ONLY.findall(text)
+                self.assertLessEqual(len(blocks), 1)
+                for block in blocks:
+                    self.assertTrue(block.startswith("<!-- pi-only -->\n### Pi only: skip in other tools\n"))
+                rest = PI_ONLY.sub("", text)
+                self.assertIsNone(names.search(rest))
+                self.assertNotIn("pi-only -->", rest)
+
+    def test_broken_pi_marker_stops_before_install(self):
+        start, end = "<!-- pi-only -->\n", "<!-- /pi-only -->\n"
+        for name in ("prompts/AGENTS.md", "skills/review/SKILL.md"):
+            path = self.repo / name
+            original = path.read_text()
+            for broken in (start, end, start + start + end, "<!-- pi-only-->\nx\n<!-- /pi-only-->\n", start + "x\n<!--/pi-only -->\nshared\n" + start + end):
+                with self.subTest(name=name, broken=broken):
+                    path.write_text(original + broken)
+                    self.assertIn("pi-only marker", self.sync(success=False).stderr)
+                    self.assertFalse((self.home / ".claude/CLAUDE.md").exists())
+            path.write_text(original)
+
+    def test_closing_marker_may_end_the_file(self):
+        template = self.repo / "prompts/AGENTS.md"
+        template.write_text("Shared\n\n<!-- pi-only -->\nPi\n<!-- /pi-only -->")
+        self.sync()
+        self.assertEqual((self.home / ".claude/CLAUDE.md").read_text(), "Shared\n\n")
 
     def test_migrates_managed_copies_and_preserves_personal_files(self):
         for root in (".claude", ".cursor", ".codex", ".pi/agent"):
