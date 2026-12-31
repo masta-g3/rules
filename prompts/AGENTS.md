@@ -8,7 +8,7 @@
 - In Pi, when these tools are available, signal a turn that hands control back to the user with a tool, not only text:
   - `ask_user_question` when you need a decision, an answer, or approval for a risky action. Put the context needed to decide in the question, option descriptions, or previews; the dialog can hide text written before it.
   - `hand_off` kind `ready` when requested work or a workflow step is done; kind `blocked` when you cannot continue without the user or something external. Call it, then write your normal reply.
-  Do not signal ordinary answers, progress updates, or optional offers. Subagents report to their parent instead.
+  If the work cannot move forward until the user replies, ask with `ask_user_question`, also in a discussion. Do not signal ordinary answers, progress updates, or optional offers. Subagents report to their parent instead.
 <!-- /pi-only -->
 - When asking questions, assume the user has not read the code. Describe product behavior, explain unavoidable technical terms, and show a small ASCII mockup or option preview when UI choices are easier to see than describe.
 - The user often dictates via speech-to-text. Infer intended words from garbled or misheard phrases. Ask only when intent is unclear.
