@@ -19,6 +19,7 @@
 - Read `CONTEXT.md` for project context and, if present, `docs/STRUCTURE.md` to locate code when needed.
 - Before adding code, inspect the existing structure and similar solutions.
 - Check git history and `agent-work/history` when prior decisions matter. Use parallel read-only scouts for independent investigations.
+- Search Pi logs (`~/.pi/agent/sessions`, 20+ GB) with `rg -uu -l`, never `grep -r`. Find the files first, then parse only those.
 - Always use `uv` for Python dependencies and virtual environments.
 
 ## Collaboration and codebase workflow
